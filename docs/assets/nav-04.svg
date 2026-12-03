@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 92" width="100%" fill="none">
+  <defs>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#131317" />
+      <stop offset="100%" stop-color="#0C0C0F" />
+    </linearGradient>
+    <style>
+      .serif { font-family: Georgia, 'Times New Roman', serif; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="1" y="1" width="358" height="90" rx="12" fill="url(#cardBg)" stroke="#EFECE6" stroke-opacity="0.09" stroke-width="1" />
+  <rect x="18" y="1" width="52" height="2" rx="1" fill="#D8A35D" fill-opacity="0.85" />
+  <text x="20" y="26" class="mono" font-size="10" font-weight="700" fill="#D8A35D" letter-spacing="2.2">04 · ARCHITECTURE</text>
+  <text x="340" y="26" text-anchor="end" class="mono" font-size="11" fill="#8A8883">↗</text>
+  <text x="20" y="53" class="serif" font-size="20" fill="#EFECE6" letter-spacing="0.4">System &amp; Song Vault</text>
+  <text x="20" y="74" class="sans" font-size="11.5" fill="#8A8883">React 19 · FastAPI · SQLite WAL &amp; FTS5</text>
+</svg>

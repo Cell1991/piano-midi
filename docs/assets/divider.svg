@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 32" width="100%" fill="none">
+  <defs>
+    <linearGradient id="hairlineL" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D8A35D" stop-opacity="0" />
+      <stop offset="70%" stop-color="#D8A35D" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#E4B676" stop-opacity="0.72" />
+    </linearGradient>
+    <linearGradient id="hairlineR" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#E4B676" stop-opacity="0.72" />
+      <stop offset="30%" stop-color="#D8A35D" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#D8A35D" stop-opacity="0" />
+    </linearGradient>
+    <style>
+      @keyframes gemGlow {
+        0%, 100% { opacity: 0.55; }
+        50% { opacity: 1; }
+      }
+      .gem { animation: gemGlow 4.5s ease-in-out infinite; }
+    </style>
+  </defs>
+
+  <line x1="60" y1="16" x2="574" y2="16" stroke="url(#hairlineL)" stroke-width="1" />
+  <line x1="626" y1="16" x2="1140" y2="16" stroke="url(#hairlineR)" stroke-width="1" />
+
+  <!-- Minimalist Piano-Key & Diamond Centerpiece -->
+  <g class="gem">
+    <circle cx="585" cy="16" r="1.6" fill="#D8A35D" fill-opacity="0.7" />
+    <path d="M 600 9 L 607 16 L 600 23 L 593 16 Z" fill="#121216" stroke="#E4B676" stroke-width="1.2" />
+    <circle cx="600" cy="16" r="2" fill="#E4B676" />
+    <circle cx="615" cy="16" r="1.6" fill="#D8A35D" fill-opacity="0.7" />
+  </g>
+</svg>

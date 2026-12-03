@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 54" width="100%" fill="none">
+  <defs>
+    <linearGradient id="barBg" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#131318" />
+      <stop offset="55%" stop-color="#0E0E12" />
+      <stop offset="100%" stop-color="#0B0B0D" />
+    </linearGradient>
+    <style>
+      .serif { font-family: Georgia, 'Times New Roman', serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0.5" y="0.5" width="1199" height="53" rx="10" fill="url(#barBg)" stroke="#EFECE6" stroke-opacity="0.085" stroke-width="1" />
+  <rect x="0.5" y="10" width="3" height="34" rx="1.5" fill="#D8A35D" />
+  <text x="26" y="32" class="mono" font-size="13" font-weight="700" fill="#D8A35D" letter-spacing="2">01</text>
+  <line x1="60" y1="16" x2="60" y2="38" stroke="#EFECE6" stroke-opacity="0.14" stroke-width="1" />
+  <text x="78" y="33" class="serif" font-size="20" fill="#EFECE6" letter-spacing="0.6">Atelier Capabilities &amp; Studio Craft</text>
+  <text x="1174" y="31" text-anchor="end" class="mono" font-size="10.5" fill="#8A8883" letter-spacing="2">AUDIO · CANVAS · HARMONY</text>
+</svg>
