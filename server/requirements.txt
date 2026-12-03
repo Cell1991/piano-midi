@@ -1,0 +1,27 @@
+fastapi>=0.115.0
+uvicorn>=0.30.0
+yt-dlp>=2024.10.0
+python-multipart>=0.0.9
+requests>=2.31.0
+onnxruntime>=1.18.0
+librosa>=0.10.0
+soundfile>=0.12.0
+mido>=1.3.0
+pretty-midi>=0.2.9
+resampy>=0.4.2
+mir-eval>=0.7
+scipy>=1.11.0
+numpy>=1.26.0
+imageio-ffmpeg>=0.5.0
+
+# AI Separation & Piano Transcription Stack
+# For NVIDIA GPU acceleration, install torch/torchaudio with CUDA first, e.g.:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+torch>=2.5.0
+torchaudio>=2.5.0
+demucs>=4.0.0
+piano-transcription-inference>=0.0.6
+torchlibrosa>=0.1.0
+
+# Optional fallback engine (uses onnxruntime without requiring TensorFlow):
+#   pip install --no-deps basic-pitch

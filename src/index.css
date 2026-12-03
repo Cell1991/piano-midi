@@ -1,0 +1,203 @@
+@import "tailwindcss";
+
+:root {
+  --atelier-bg: #0b0b0d;
+  --atelier-surface: #121216;
+  --atelier-elevated: #18181d;
+  --atelier-border: rgba(255, 255, 255, 0.07);
+  --atelier-ivory: #efece6;
+  --atelier-muted: #8a8883;
+  --atelier-brass: #d8a35d;
+  --atelier-brass-bright: #e4b676;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--atelier-bg);
+    color: var(--atelier-ivory);
+    font-family: 'Plus Jakarta Sans', 'IBM Plex Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M5 3L5 19L9.6 14.6L12.6 20.8L15 19.6L12 13.5L18.2 13.5L5 3Z' fill='%23efece6' stroke='%230b0b0d' stroke-width='1.7' stroke-linejoin='round'/%3E%3C/svg%3E") 5 3, auto;
+  }
+
+  button,
+  a,
+  select,
+  label,
+  [role='button'],
+  .cursor-pointer {
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M9 3.5C9 2.67 9.67 2 10.5 2C11.33 2 12 2.67 12 3.5V10.2C12.35 9.95 12.8 9.8 13.3 9.8C14.1 9.8 14.75 10.25 15 10.9C15.35 10.6 15.8 10.4 16.3 10.4C17.2 10.4 17.9 11 18.1 11.8C18.4 11.6 18.75 11.5 19.15 11.5C20.15 11.5 21 12.35 21 13.35V16.8C21 19.65 18.65 22 15.8 22H12.2C10.55 22 9 21.15 8.1 19.75L5.3 15.3C4.85 14.6 5.05 13.65 5.75 13.2C6.45 12.75 7.35 12.95 7.85 13.6L9 15.1V3.5Z' fill='%23efece6' stroke='%230b0b0d' stroke-width='1.65' stroke-linejoin='round'/%3E%3C/svg%3E") 11 2, pointer;
+  }
+
+  .cursor-sheet {
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M5 3L5 19L9.6 14.6L12.6 20.8L15 19.6L12 13.5L18.2 13.5L5 3Z' fill='%2318181b' stroke='%23ffffff' stroke-width='1.7' stroke-linejoin='round'/%3E%3C/svg%3E") 5 3, pointer;
+  }
+
+  .cursor-sheet-active {
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M5 3L5 19L9.6 14.6L12.6 20.8L15 19.6L12 13.5L18.2 13.5L5 3Z' fill='%23d8a35d' stroke='%230b0b0d' stroke-width='1.7' stroke-linejoin='round'/%3E%3C/svg%3E") 5 3, grabbing;
+  }
+
+  input[type='text'],
+  input[type='url'],
+  input[type='search'],
+  textarea {
+    cursor: text;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.font-editorial {
+  font-family: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+  letter-spacing: 0.01em;
+}
+
+.sheet-svg-smooth svg {
+  shape-rendering: auto;
+  text-rendering: optimizeSpeed;
+}
+
+.sheet-note-active .vf-notehead,
+.sheet-note-active .vf-notehead * {
+  fill: #d97706 !important;
+  color: #d97706 !important;
+}
+
+/* Whisper-quiet micro scrollbar */
+.minimal-scroll::-webkit-scrollbar,
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.minimal-scroll::-webkit-scrollbar-track,
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.minimal-scroll::-webkit-scrollbar-thumb,
+::-webkit-scrollbar-thumb {
+  background: rgba(239, 236, 230, 0.14);
+  border-radius: 9999px;
+}
+
+.minimal-scroll::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(239, 236, 230, 0.28);
+}
+
+/* Precision anodized range slider */
+.minimal-slider-light {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 9999px;
+  background: rgba(239, 236, 230, 0.18);
+  outline: none;
+  cursor: pointer;
+}
+
+.minimal-slider-light::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: #efece6;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease;
+}
+
+.minimal-slider-light::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+  background: #ffffff;
+}
+
+/* Smooth GPU-accelerated surface animations */
+@keyframes smoothPop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes modalReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+aside,
+section {
+  animation: smoothPop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-modal-reveal {
+  animation: modalReveal 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.18s ease-out;
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-slide-down {
+  animation: slideDown 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Tactile studio micro-interactions */
+button {
+  transition:
+    transform 0.15s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    opacity 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.975);
+}

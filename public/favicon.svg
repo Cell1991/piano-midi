@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .key { fill: #111114; }
+    @media (prefers-color-scheme: dark) {
+      .key { fill: #f4f4f5; }
+    }
+  </style>
+  <!-- Left Key -->
+  <path
+    class="key"
+    d="M10.5 4 H9.4 V15.2 C9.4 16.0 10.0 16.6 10.8 16.6 H11.0 V28 H10.5 C6.9 28 4 25.1 4 21.5 V10.5 C4 6.9 6.9 4 10.5 4 Z"
+  />
+  <!-- Middle Key -->
+  <path
+    class="key"
+    d="M13.9 4 H18.1 V15.2 C18.1 16.0 18.7 16.6 19.5 16.6 H19.6 V28 H12.4 V16.6 H12.5 C13.3 16.6 13.9 16.0 13.9 15.2 Z"
+  />
+  <!-- Right Key -->
+  <path
+    class="key"
+    d="M21.5 4 C25.1 4 28 6.9 28 10.5 V21.5 C28 25.1 25.1 28 21.5 28 H21.0 V16.6 H21.2 C22.0 16.6 22.6 16.0 22.6 15.2 V4 Z"
+  />
+</svg>
