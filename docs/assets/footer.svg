@@ -1,51 +1,35 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 132" width="100%" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 94" width="100%" fill="none">
   <defs>
-    <linearGradient id="footerBg" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="fBg" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#09090B" />
-      <stop offset="50%" stop-color="#101014" />
-      <stop offset="100%" stop-color="#0B0B0D" />
+      <stop offset="50%" stop-color="#111116" />
+      <stop offset="100%" stop-color="#09090B" />
     </linearGradient>
-    <linearGradient id="footerBorder" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#D8A35D" stop-opacity="0.15" />
-      <stop offset="50%" stop-color="#D8A35D" stop-opacity="0.48" />
-      <stop offset="100%" stop-color="#D8A35D" stop-opacity="0.15" />
+    <linearGradient id="fBorder" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D8A35D" stop-opacity="0.12" />
+      <stop offset="50%" stop-color="#D8A35D" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#D8A35D" stop-opacity="0.12" />
     </linearGradient>
     <style>
       .serif { font-family: Georgia, 'Times New Roman', serif; }
-      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
-      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .mono  { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
     </style>
   </defs>
+  <rect width="960" height="94" rx="14" fill="url(#fBg)" />
+  <rect x="0.75" y="0.75" width="958.5" height="92.5" rx="13.25" stroke="url(#fBorder)" stroke-width="1" />
 
-  <rect width="1200" height="132" rx="16" fill="url(#footerBg)" />
-  <rect x="1" y="1" width="1198" height="130" rx="15" stroke="url(#footerBorder)" stroke-width="1.1" />
-
-  <!-- Subtle Left & Right Musical Staff Lines -->
-  <g stroke="#EFECE6" stroke-opacity="0.06" stroke-width="1">
-    <line x1="36" y1="50" x2="290" y2="50" />
-    <line x1="36" y1="60" x2="290" y2="60" />
-    <line x1="36" y1="70" x2="290" y2="70" />
-    <line x1="36" y1="80" x2="290" y2="80" />
-    <line x1="910" y1="50" x2="1164" y2="50" />
-    <line x1="910" y1="60" x2="1164" y2="60" />
-    <line x1="910" y1="70" x2="1164" y2="70" />
-    <line x1="910" y1="80" x2="1164" y2="80" />
+  <g stroke="#EFECE6" stroke-opacity="0.065" stroke-width="1">
+    <line x1="28" y1="36" x2="250" y2="36" />
+    <line x1="28" y1="44" x2="250" y2="44" />
+    <line x1="28" y1="52" x2="250" y2="52" />
+    <line x1="28" y1="60" x2="250" y2="60" />
+    <line x1="710" y1="36" x2="932" y2="36" />
+    <line x1="710" y1="44" x2="932" y2="44" />
+    <line x1="710" y1="52" x2="932" y2="52" />
+    <line x1="710" y1="60" x2="932" y2="60" />
   </g>
 
-  <!-- Centered Emblem + Colophon -->
-  <g transform="translate(584, 18)">
-    <g transform="scale(0.92)">
-      <path fill="#EFECE6" d="M10.5 4 H9.4 V15.2 C9.4 16.0 10.0 16.6 10.8 16.6 H11.0 V28 H10.5 C6.9 28 4 25.1 4 21.5 V10.5 C4 6.9 6.9 4 10.5 4 Z" />
-      <path fill="#E4B676" d="M13.9 4 H18.1 V15.2 C18.1 16.0 18.7 16.6 19.5 16.6 H19.6 V28 H12.4 V16.6 H12.5 C13.3 16.6 13.9 16.0 13.9 15.2 Z" />
-      <path fill="#EFECE6" d="M21.5 4 C25.1 4 28 6.9 28 10.5 V21.5 C28 25.1 25.1 28 21.5 28 H21.0 V16.6 H21.2 C22.0 16.6 22.6 16.0 22.6 15.2 V4 Z" />
-    </g>
-  </g>
-
-  <text x="600" y="75" text-anchor="middle" class="serif" font-size="23" fill="#EFECE6" letter-spacing="2.2">
-    PiaMid — Piano Atelier
-  </text>
-  <text x="600" y="99" text-anchor="middle" class="mono" font-size="10.5" fill="#8A8883" letter-spacing="2">
-    CRAFTED WITH ARCHITECTURAL PRECISION BY CELL1991 · OBSIDIAN · IVORY · BRASS
-  </text>
+  <text x="480" y="45" text-anchor="middle" class="serif" font-size="22" fill="#EFECE6" letter-spacing="1.6">PiaMid — Piano Atelier</text>
+  <text x="480" y="68" text-anchor="middle" class="mono" font-size="10.5" fill="#9A958C" letter-spacing="1.8">ENGINEERED BY CELL1991 · OBSIDIAN · IVORY · BRASS</text>
 </svg>
