@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/VexFlow-5.11_SMuFL_Bravura-232227?style=flat-square&labelColor=0B0B0D" alt="VexFlow 5.11 SMuFL Bravura Engraving" />
   <img src="https://img.shields.io/badge/AI_v6-BS--RoFormer_%2B_Transkun_V2-232227?style=flat-square&logo=pytorch&logoColor=D8A35D&labelColor=0B0B0D" alt="AI v6 BS-RoFormer + Transkun V2" />
   <img src="https://img.shields.io/badge/SQLite-WAL_%2B_FTS5-232227?style=flat-square&logo=sqlite&logoColor=D8A35D&labelColor=0B0B0D" alt="SQLite WAL & FTS5" />
-  <img src="https://img.shields.io/badge/Tests-47_Vitest_%2B_3_Python_Suites-2E5A44?style=flat-square&logo=vitest&logoColor=EFECE6&labelColor=0B0B0D" alt="47 Vitest + 3 Python Suites" />
+  <img src="https://img.shields.io/badge/Tests-Vitest_%2B_5_Python_Suites-2E5A44?style=flat-square&logo=vitest&logoColor=EFECE6&labelColor=0B0B0D" alt="Vitest + 5 Python Suites" />
 </p>
 
 <p align="center">
@@ -35,7 +35,7 @@
 
 ## 1. Six-Page Atelier Workspace
 
-Managed by [`src/pages/router.ts`](src/pages/router.ts) and orchestrated in [`src/App.tsx`](src/App.tsx), keeping `AudioEngine`, `MidiEngine`, `MidiPlayer`, `NativeAudioBridge`, and active transcriptions alive across page transitions:
+Managed by [`src/pages/router.ts`](src/pages/router.ts), decoupled via 3 memoized React Contexts ([`EngineContext.tsx`](src/context/EngineContext.tsx), [`StudioSettingsContext.tsx`](src/context/StudioSettingsContext.tsx), [`AudioMidiContext.tsx`](src/context/AudioMidiContext.tsx)), and orchestrated in [`src/App.tsx`](src/App.tsx). Non-initial pages and `SheetMusicPanel` are code-split via `React.lazy` + `Suspense` with Vite manual vendor chunks (`vendor-vexflow`, `vendor-motion`, `vendor-icons-phosphor`, `piano-study-data`), unified `@phosphor-icons/react` icons, and a self-hosted offline Thai font (`@fontsource/ibm-plex-sans-thai`), while keeping `AudioEngine`, `MidiEngine`, `MidiPlayer`, `NativeAudioBridge`, `MetronomeEngine`, and active transcriptions alive across route transitions:
 
 | Page | Hash Route | Primary Module | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -58,7 +58,7 @@ Managed by [`src/pages/router.ts`](src/pages/router.ts) and orchestrated in [`sr
 
 ### Browser Web Audio Engine (Zero Backend Required)
 
-Implemented in [`AudioEngine.ts`](src/engine/AudioEngine.ts), [`StudioAcousticDSP.ts`](src/engine/StudioAcousticDSP.ts), [`SoundFont2Parser.ts`](src/engine/SoundFont2Parser.ts), [`DynamicsEngine.ts`](src/engine/DynamicsEngine.ts), and [`MetronomeEngine.ts`](src/engine/MetronomeEngine.ts).
+Implemented in [`AudioEngine.ts`](src/engine/AudioEngine.ts), [`StudioAcousticDSP.ts`](src/engine/StudioAcousticDSP.ts), [`SoundFont2Parser.ts`](src/engine/SoundFont2Parser.ts), [`DynamicsEngine.ts`](src/engine/DynamicsEngine.ts), and [`MetronomeEngine.ts`](src/engine/MetronomeEngine.ts), featuring **continuous CC64 half-pedaling** (`0–127` damper resonance and release shaping) and a **lookahead Web Audio metronome** locked to variable tempo maps.
 
 | Preset | Acoustic Engine | Engineering Highlights |
 | :--- | :--- | :--- |
@@ -74,7 +74,7 @@ Implemented in [`server/native_piano_engine.py`](server/native_piano_engine.py) 
 - **Tier 1 — Zero-GIL Numba 96-Voice Engine + Pedalboard JUCE DSP:** Built-in 8-layer Yamaha C5 Concert Grand (`v1`–`v16`) and pure-Python `.sf2` SoundFont 2.0/2.1 loader running in `@njit(nogil=True, cache=True)`, paired with Spotify Pedalboard C++ JUCE True Stereo FFT Convolution Reverb, M/S imaging, and 4 piano voicing profiles (`Studio Ballad`, `Concert Hall`, `Intimate Felt`, `Bright Stage`).
 - **Tier 2 — Native C++ `libsfizz` (pysfizz) SFZ v2 Lossless Sampler:** 24-bit / 48 kHz sampler supporting up to 256 voices, 16–20 velocity layers, half-pedaling, release/pedal opcodes, and one-click studio piano library installation (Splendid Steinway 24-bit, Salamander Yamaha C5 24-bit FLAC).
 - **Tier 3 — Native C++ JUCE VST3 Instrument Hosting:** `pedalboard.load_plugin` auto-scans Windows VST3 directories so instruments like Pianoteq 8, Keyscape, NI Kontakt/Noire, Garritan CFX, and Spitfire LABS run directly inside PiaMid with live parameter control.
-- **Dual-Stream Low-Latency Routing (SonoBus & Jamulus Ready):** Lock-free PortAudio WASAPI Exclusive / Shared & WDM-KS output (`3.17 ms–10 ms`) + native C++ WinMM MIDI (`python-rtmidi`) splitting **Stream 1 (Monitor)** to local headphones/DAC and **Stream 2 (Jam Send)** as a clean stereo feed to VB-Cable / VoiceMeeter / Loopback for **SonoBus** and **Jamulus** with zero OS notification bleed or echo loops.
+- **Dual-Stream Low-Latency Routing (SonoBus & Jamulus Ready):** Lock-free native DSP and PortAudio WASAPI Exclusive / Shared & WDM-KS output (`3.17 ms–10 ms`) + native C++ WinMM MIDI (`python-rtmidi`) with continuous CC64 half-pedaling, splitting **Stream 1 (Monitor)** to local headphones/DAC and **Stream 2 (Jam Send)** via a **cubic Hermite resampler** as a clean stereo feed to VB-Cable / VoiceMeeter / Loopback for **SonoBus** and **Jamulus** with zero OS notification bleed or echo loops.
 
 ---
 
@@ -181,11 +181,13 @@ Weights are kept out of Git and downloaded automatically on first run:
 ### Verification Suites
 
 ```bash
-npm test                          # 47 Vitest unit tests (src/engine/__tests__/core.test.ts)
-npm run build                     # TypeScript strict check (tsc -b) + Vite production bundle
-python server/test_song_db.py     # SQLite WAL, FTS5 search, dedupe & bookmarks tests
-python server/test_native_engine.py # Native Numba synth, SF2, SFZ & VST3 engine tests
-python server/test_piano_ai_v6.py # AI v6 ensemble, ghost filtering & Viterbi hand-split tests
+npx vitest run                        # All Vitest suites (core, bridges, phase2, phase3_quantizer)
+npm run build                         # TypeScript strict check (tsc -b) + Vite code-split production bundle
+python server/test_song_db.py         # SQLite WAL, FTS5 search, dedupe & bookmarks tests
+python server/test_native_engine.py   # Native Numba synth, SF2, SFZ, VST3 & Hermite resampler tests
+python server/test_server_routes.py   # Modular FastAPI router registration & contract tests
+python server/test_api_integration.py # End-to-end 31-route FastAPI integration tests
+python server/test_piano_ai_v6.py     # AI v6 ensemble, ghost filtering & Viterbi hand-split tests
 ```
 
 ---
@@ -277,17 +279,23 @@ piano-midi/
 ├── scripts/
 │   └── dev.mjs                            # Concurrent Vite + local AI/Pro Audio dev launcher
 ├── src/
-│   ├── App.tsx                            # Studio orchestrator, engine lifecycle & shortcuts
+│   ├── App.tsx                            # Studio orchestrator, lazy routes, contexts & shortcuts
+│   ├── context/
+│   │   ├── EngineContext.tsx              # Stable engine singletons & audio/MIDI actions
+│   │   ├── StudioSettingsContext.tsx      # Visualizer settings, zen mode & QWERTY state
+│   │   └── AudioMidiContext.tsx           # Sound presets, acoustics, SF2, latency & MIDI I/O
 │   ├── pages/
 │   │   ├── router.ts                      # Zero-dependency 6-page hash router
 │   │   ├── LibraryPage.tsx                # Song Vault & YouTube AI v6 workspace
 │   │   ├── PracticePage.tsx               # Piano Notion conservatory drills & fingerings
+│   │   ├── practice/                      # Modular Practice chapters (Scales, Chords, Exercises, KeySigs)
 │   │   ├── NotationPage.tsx               # Gardner Read 26-chapter notation manual
-│   │   ├── StudioPage.tsx                 # Themes, acoustics, SF2 & MIDI I/O workbench
+│   │   ├── StudioPage.tsx                 # Context-driven themes, acoustics, SF2 & MIDI workbench
 │   │   └── ProAudioPage.tsx               # Native Pro Audio, SFZ, VST3 & Jam router UI
 │   ├── components/
 │   │   ├── VisualizerCanvas.tsx           # 60 FPS pooled particle & piano waterfall canvas
 │   │   ├── SheetMusicPanel.tsx            # VexFlow 5 grand staff, playhead & A–B looper
+│   │   ├── sheet/                         # Modular score UI (SheetToolbar, NoteNamesOverlay, useSheetPlayhead)
 │   │   ├── FloatingYoutubePlayer.tsx      # Anchored 60 FPS YouTube sync & 3-way mixer
 │   │   ├── FloatingPitchPiano.tsx         # Always-on-top PiP 2-octave pitch piano
 │   │   ├── SongLibrarySection.tsx         # SQLite vault browser, tags & bookmarks
@@ -297,15 +305,19 @@ piano-midi/
 │   │   ├── StudioStagePreview.tsx         # Live theme & stage preview card
 │   │   ├── GallerySelect.tsx              # Styled studio selector control
 │   │   ├── ErrorBoundary.tsx              # Component fault isolation boundary
-│   │   └── ui/StudioControls.tsx          # Radix-backed studio slider & switch controls
+│   │   └── ui/
+│   │       ├── StudioControls.tsx         # Radix-backed studio slider & switch controls
+│   │       └── ResponsiveSidebarDrawer.tsx # Collapsible <lg slide-over navigation drawer
 │   ├── engine/
-│   │   ├── AudioEngine.ts                 # Multi-layer Yamaha C5, Steinway & 12-stage bus
+│   │   ├── AudioEngine.ts                 # Multi-layer Yamaha C5, Steinway, CC64 & 12-stage bus
 │   │   ├── StudioAcousticDSP.ts           # Acoustic voicings, spaces & sympathetic resonance
 │   │   ├── NativeAudioBridge.ts           # REST & WebSocket client for Native Pro Audio
 │   │   ├── SoundFont2Parser.ts            # Zero-copy RIFF/sfbk SoundFont 2.0/2.1 parser
-│   │   ├── SheetMusicQuantizer.ts         # Behind Bars 32nd-note quantizer & gesture engine
+│   │   ├── SheetMusicQuantizer.ts         # Behind Bars 32nd-note quantizer facade
+│   │   ├── quantizer/                     # Modular quantizer (types, rhythm, gestures, dynamics)
+│   │   ├── VexFlowMeasureBuilder.ts       # Shared screen & print VexFlow measure builder
 │   │   ├── SmuflEngraver.ts               # Bravura SMuFL glyphs, ties, slurs & pedal brackets
-│   │   ├── MusicXmlExporter.ts            # Standards-compliant MusicXML score exporter
+│   │   ├── MusicXmlExporter.ts            # Standards-compliant MusicXML 4.0 score exporter
 │   │   ├── SheetPrintExporter.ts          # Multi-page print/PDF VexFlow engraver
 │   │   ├── PianoNotionEngine.ts           # 24 scales, 72 arpeggios, 340 chords & 15 drills
 │   │   ├── GardnerReadManual.ts           # 26-chapter music notation manual dataset
@@ -313,25 +325,30 @@ piano-midi/
 │   │   ├── KeyDetector.ts                 # Krumhansl-Schmuckler duration/bass key detector
 │   │   ├── ChordDetector.ts               # Real-time polyphonic chord recognizer
 │   │   ├── RomanNumeralAnalyzer.ts        # Diatonic & chromatic Roman numeral analysis
-│   │   ├── MidiEngine.ts                  # Web MIDI I/O & sustain state tracker
+│   │   ├── MidiEngine.ts                  # Web MIDI I/O & continuous CC64 sustain tracker
 │   │   ├── MidiFileParser.ts              # Binary SMF parser (beats, tempo maps, CC64)
 │   │   ├── MidiPlayer.ts                  # Lookahead player & external clock drift sync
-│   │   ├── MetronomeEngine.ts             # Variable tempo-map phase-locked metronome
+│   │   ├── MetronomeEngine.ts             # Lookahead variable tempo-map metronome
 │   │   ├── SongLibraryApi.ts              # Typed SQLite Vault REST client
 │   │   ├── YoutubeTranscriber.ts          # Async job launcher & progress poller
 │   │   ├── keyboardMap.ts                 # Layout-independent 2-octave QWERTY map
 │   │   ├── settingsStorage.ts             # Persistent studio preferences
 │   │   ├── themes.ts                      # 6 atelier & OBS themes
-│   │   └── __tests__/core.test.ts         # 47 Vitest unit tests
+│   │   └── __tests__/                     # Vitest suites (core, bridges, phase2, phase3_quantizer)
 │   └── types/midi.ts                      # Domain interfaces & key range presets
 └── server/
-    ├── transcribe_server.py               # FastAPI (:5404) AI v6 + Native Pro Audio API
+    ├── transcribe_server.py               # FastAPI (:5404) thin entrypoint & lifespan
+    ├── state.py                           # Shared job store, locks, caches & Pydantic schemas
+    ├── routers/                           # Modular FastAPI routers (transcribe, library, native_audio)
+    ├── services/                          # AI v6 GPU pipeline & MIDI export services
     ├── piano_ai_v6.py                     # BS-RoFormer, Transkun V2, CRNN & Viterbi DP
-    ├── native_piano_engine.py             # Zero-GIL Numba 96-voice synth & dual-stream router
+    ├── native_piano_engine.py             # Lock-free Numba 96-voice synth & Hermite Jam router
     ├── pro_audio_engines.py               # Pedalboard JUCE DSP, libsfizz SFZ & VST3 hosting
     ├── song_db.py                         # SQLite WAL + FTS5 Song Vault
     ├── test_song_db.py                    # SQLite vault automated test suite
     ├── test_native_engine.py              # Native Pro Audio engine test suite
+    ├── test_server_routes.py              # Modular FastAPI router test suite
+    ├── test_api_integration.py            # 31-route FastAPI integration test suite
     ├── test_piano_ai_v6.py                # AI v6 transcription ensemble test suite
     ├── requirements.txt                   # Backend, AI v6 & Native Pro Audio dependencies
     └── start_ai.bat                       # Windows one-click server launcher

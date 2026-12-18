@@ -77,7 +77,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = React.memo(
     return (
       <div className="fixed inset-x-0 bottom-0 top-[56px] z-20 flex flex-col overflow-hidden bg-[#F9F8F6] text-[#161614] lg:flex-row">
         {/* ==================== LEFT PANE: IMPORT & AI TRANSCRIPTION ==================== */}
-        <aside className="gallery-scroll flex w-full shrink-0 flex-col gap-5 overflow-y-auto border-b border-black/[0.08] bg-[#F4F2EC]/75 p-5 lg:h-full lg:w-[400px] lg:border-b-0 lg:border-r xl:w-[440px] xl:p-6">
+        <aside className="gallery-scroll flex max-h-[48vh] w-full shrink-0 flex-col gap-5 overflow-y-auto border-b border-black/[0.08] bg-[#F4F2EC]/75 p-5 lg:h-full lg:max-h-none lg:w-[400px] lg:border-b-0 lg:border-r xl:w-[440px] xl:p-6">
           <div>
             <p className="font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-[#787670]">
               Repertoire &amp; AI Transcription

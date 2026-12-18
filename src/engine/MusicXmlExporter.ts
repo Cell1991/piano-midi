@@ -71,7 +71,7 @@ function slotCountToDivisions(slotCount: number, divisionsPerQuarter: number): n
   return Math.max(1, Math.round(slotCount * (divisionsPerQuarter / 8)));
 }
 
-function buildHarmonyXml(chordLabel: string): string {
+function buildHarmonyXml(chordLabel: string, offsetDivisions = 0): string {
   const [mainPart, bassPart] = chordLabel.split('/');
   const m = mainPart.match(/^([A-G])([#b]?)(.*)$/);
   if (!m) return '';
@@ -130,6 +130,9 @@ function buildHarmonyXml(chordLabel: string): string {
       if (bassAlter !== 0) lines.push(`          <bass-alter>${bassAlter}</bass-alter>`);
       lines.push('        </bass>');
     }
+  }
+  if (offsetDivisions > 0) {
+    lines.push(`        <offset>${Math.round(offsetDivisions)}</offset>`);
   }
   lines.push('      </harmony>');
   return lines.join('\n');
@@ -466,10 +469,15 @@ export function exportScoreToMusicXml(
       prevBassClef = bassClef;
     }
 
-    // Chord symbol on Beat 1 (first chord if present)
-    const firstChord = m.chords?.[0]?.label ?? m.chordLabel;
-    if (firstChord) {
-      const hXml = buildHarmonyXml(firstChord);
+    // Chord symbols (Beat 1 + any mid-bar chords such as Beat 3 at fraction === 0.5)
+    if (m.chords && m.chords.length > 0) {
+      for (const ch of m.chords) {
+        const offsetDiv = ch.fraction > 0 ? Math.round(measureDivisions * ch.fraction) : 0;
+        const hXml = buildHarmonyXml(ch.label, offsetDiv);
+        if (hXml) xml.push(hXml);
+      }
+    } else if (m.chordLabel) {
+      const hXml = buildHarmonyXml(m.chordLabel);
       if (hXml) xml.push(hXml);
     }
 

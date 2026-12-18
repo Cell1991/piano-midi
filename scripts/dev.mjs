@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const isWin = process.platform === 'win32';
+const API_PORT = process.env.PIAMID_API_PORT ?? '5404';
 
 const COLORS = {
   reset: '\x1b[0m',
@@ -37,7 +38,7 @@ function pipeWithPrefix(stream, prefix, color, target) {
 
 function isBackendHealthy() {
   return new Promise((resolve) => {
-    const req = http.get('http://127.0.0.1:5404/health', { timeout: 1200 }, (res) => {
+    const req = http.get(`http://127.0.0.1:${API_PORT}/health`, { timeout: 1200 }, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });
@@ -93,28 +94,36 @@ async function main() {
   const backendAlreadyUp = await isBackendHealthy();
   if (backendAlreadyUp) {
     console.log(
-      `${COLORS.amber}[ai]${COLORS.reset} Pro AI backend already running on http://127.0.0.1:5404`
+      `${COLORS.amber}[ai]${COLORS.reset} Pro AI backend already running on http://127.0.0.1:${API_PORT}`
     );
   } else {
     const pythonExe = resolvePythonExecutable();
     const serverScript = path.join(rootDir, 'server', 'transcribe_server.py');
     if (!fs.existsSync(serverScript)) {
-      console.error(`${COLORS.red}[ai]${COLORS.reset} Missing ${serverScript}`);
+      console.warn(
+        `${COLORS.amber}[ai]${COLORS.reset} Missing ${serverScript} — continuing in frontend-only mode`
+      );
     } else {
       const aiChild = spawn(pythonExe, [serverScript], {
         cwd: rootDir,
-        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        env: { ...process.env, PYTHONUNBUFFERED: '1', PIAMID_API_PORT: API_PORT },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       children.push(aiChild);
       pipeWithPrefix(aiChild.stdout, 'ai', COLORS.amber, process.stdout);
       pipeWithPrefix(aiChild.stderr, 'ai', COLORS.amber, process.stderr);
+      aiChild.on('error', (err) => {
+        if (!shuttingDown) {
+          console.warn(
+            `${COLORS.amber}[ai]${COLORS.reset} Backend unavailable (${err.message}) — continuing in frontend-only mode`
+          );
+        }
+      });
       aiChild.on('exit', (code) => {
         if (!shuttingDown) {
-          console.error(
-            `${COLORS.red}[ai]${COLORS.reset} Backend exited unexpectedly (code ${code ?? 'null'})`
+          console.warn(
+            `${COLORS.amber}[ai]${COLORS.reset} Backend unavailable (exit ${code ?? 'null'}) — continuing in frontend-only mode`
           );
-          shutdown(code ?? 1);
         }
       });
     }

@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import {
   Accidental,
   AlternatingTremolo,
@@ -70,7 +71,8 @@ export function drawSmuflDynamic(
       el.renderText(context, x, y);
       context.restore();
       return;
-    } catch {
+    } catch (err) {
+      if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
       // Fallback below if glyph measurement fails in headless tests
     }
   }
@@ -93,7 +95,8 @@ export function drawSmuflBreathMark(
     const el = new VfElement().setText(SMUFL_BREATH_MARK_COMMA);
     el.setFontSize(34);
     el.renderText(context, x, topLineY - 2);
-  } catch {
+  } catch (err) {
+    if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
     context.setFont('Georgia, "Times New Roman", serif', 18, 'bold');
     context.fillText(',', x, topLineY - 4);
   }
@@ -114,7 +117,8 @@ export function drawSmuflCaesura(
     const el = new VfElement().setText(SMUFL_CAESURA);
     el.setFontSize(36);
     el.renderText(context, x, topLineY + 6);
-  } catch {
+  } catch (err) {
+    if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
     context.setFont('Georgia, "Times New Roman", serif', 16, 'bold');
     context.fillText('//', x, topLineY + 2);
   }
@@ -169,7 +173,8 @@ export function drawSmuflPedalBrackets(
     probe.setFontSize(pedFontSize);
     const w = probe.getWidth();
     if (w > 10 && w < 56) pedGlyphW = w;
-  } catch {
+  } catch (err) {
+    if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
     pedGlyphW = 24;
   }
 
@@ -187,7 +192,8 @@ export function drawSmuflPedalBrackets(
       const pedEl = new VfElement().setText(SMUFL_PEDAL_PED);
       pedEl.setFontSize(pedFontSize);
       pedEl.renderText(context, pedX, lineY + 0.5);
-    } catch {
+    } catch (err) {
+      if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
       context.setFont('Georgia, "Times New Roman", serif', 12, 'italic bold');
       context.fillText('Ped.', pedX, lineY);
     }
@@ -199,7 +205,8 @@ export function drawSmuflPedalBrackets(
         const starEl = new VfElement().setText(SMUFL_PEDAL_UP);
         starEl.setFontSize(starFontSize);
         starEl.renderText(context, starX, lineY + 0.5);
-      } catch {
+      } catch (err) {
+        if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
         context.setFont('Georgia, "Times New Roman", serif', 13, 'normal');
         context.fillText('✻', starX, lineY);
       }
@@ -262,7 +269,8 @@ export function toClassicalAlternatingTremoloConfig(
       },
       slashes
     );
-  } catch {
+  } catch (err) {
+    if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
     return null;
   }
 }
@@ -296,7 +304,8 @@ export function drawNativeAlternatingTremolos(
 
     try {
       new AlternatingTremolo(snA, snB, a.tremolo).setContext(context).draw();
-    } catch {
+    } catch (err) {
+      if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
       // Safe fallback for any non-standard dotted or narrow endpoint spacing
       const x1 = snA.getStemX();
       const x2 = snB.getStemX();
@@ -396,7 +405,8 @@ export function drawMeasureSlurs(
               ],
             });
             curve.setContext(context).draw();
-          } catch {
+          } catch (err) {
+            if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
             // Ignore curve edge case on narrow or malformed measure
           }
         }
@@ -495,7 +505,8 @@ export function measureNoteInkBounds(note: StaveNote, includeRests = false): Not
 
     if (!Number.isFinite(topY) || !Number.isFinite(bottomY)) return null;
     return { x, leftX, rightX, topY, bottomY };
-  } catch {
+  } catch (err) {
+    if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
     return null;
   }
 }
@@ -905,7 +916,8 @@ export function drawSafeHairpin(
     });
     hp.draw();
     return true;
-  } catch {
+  } catch (err) {
+    if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
     return false;
   }
 }
@@ -1155,7 +1167,8 @@ export function drawOpenSystemBreakTie(
       dir = dur === 'w' || dur === '1' ? computeWholeNoteTieDirection(note) : undefined;
     }
     drawStyledEngravedTie(context, tie, dir, indexes.length >= 3);
-  } catch {
+  } catch (err) {
+    if (import.meta.env.DEV) console.debug('[SmuflEngraver]', err);
     // Safe fallback for VexFlow edge cases
   }
 }
