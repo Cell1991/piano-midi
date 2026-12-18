@@ -52,7 +52,7 @@ function toCleanLeadSheetChord(
     return null;
   }
   name = name.replace(/\(no5\)/g, '');
-  name = name.replace(/13(\/[A-G][#b]?)?$/, '$1');
+  // Preserve dominant-13th / altered-13th chord symbols (e.g. G13, G7b9b13) rather than stripping to bare triads
 
   // Re-spell root & slash bass enharmonically to match the song's key (e.g. Badd9/D#, C#9sus4/D#, G#m11/D# in B Major)
   const rootPc = CHORD_DETECTOR_NAMES.indexOf(detected.root);

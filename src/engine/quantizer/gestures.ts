@@ -1107,8 +1107,9 @@ export function preprocessOrnaments(
   }
 
   const thirtySecondMs = quarterMs / 8;
-  const maxStepMs = Math.min(92, Math.max(46, thirtySecondMs * 1.12));
-  const maxTotalRollMs = Math.min(285, quarterMs * 0.48);
+  const sixteenthMs = quarterMs / 4;
+  const maxStepMs = Math.min(65, Math.max(38, thirtySecondMs * 0.85));
+  const maxTotalRollMs = Math.min(210, quarterMs * 0.35);
 
   const usedSliceIdx = new Set<number>();
   const usedInArp = new Set<number>();
@@ -1233,7 +1234,11 @@ export function preprocessOrnaments(
           (avgAdjInterval >= 2.6 || chordSkipSteps / Math.max(1, totalAdjacentSteps) >= 0.6);
         if (!isChordal) continue;
 
-        // 3) Sustain overlap (pedal-aware!): all chord tones must ring together past the top-note arrival
+        // 3) Sustain overlap (physical finger vs pedal-only guard):
+        //    All chord tones must ring together acoustically past top-note arrival.
+        //    When pitchSpan <= 12 (playable within one hand), require physical finger overlap
+        //    for at least half the slices so written-out pedaled arpeggios never collapse into 𝆃!
+        //    Allow pure pedal-sustained rolls only when pitchSpan > 12 (wide 10th/11th/12th chords).
         const minOverlapAfterLast = Math.max(115, thirtySecondMs * 1.45);
         const allRingTogether = sliceGroup.every(
           (si) => rollSlices[si].minAcousticEndMs >= lastSlice.startTimeMs + minOverlapAfterLast
@@ -1242,7 +1247,17 @@ export function preprocessOrnaments(
           lastSlice.maxAcousticEndMs - lastSlice.startTimeMs >= Math.max(180, thirtySecondMs * 2.1);
         if (!allRingTogether || !topNoteRings) continue;
 
-        // 4) Roll-and-Land termination: roll MUST arrive and hold (NOT continue into an ongoing 32nd run!)
+        if (pitchSpan <= 12) {
+          let physicalOverlapCount = 0;
+          for (const si of sliceGroup) {
+            if (rollSlices[si].maxEndMs >= lastSlice.startTimeMs + 35) {
+              physicalOverlapCount++;
+            }
+          }
+          if (physicalOverlapCount * 2 < sliceGroup.length) continue;
+        }
+
+        // 4) Roll-and-Land termination: roll MUST arrive and hold (NOT continue into an ongoing broken-chord run!)
         let nextSlice: RollSlice | undefined;
         for (let k = sliceGroup[sliceGroup.length - 1] + 1; k < rollSlices.length; k++) {
           if (rollSlices[k].hand === curHand) {
@@ -1251,12 +1266,14 @@ export function preprocessOrnaments(
           }
         }
         const holdAfterMs = nextSlice ? nextSlice.startTimeMs - lastSlice.startTimeMs : Infinity;
-        const requiredHoldMs = Math.max(115, avgStepMs * 1.85, thirtySecondMs * 1.55);
+        const requiredHoldMs = Math.max(140, avgStepMs * 2.2, thirtySecondMs * 1.8);
         if (holdAfterMs < requiredHoldMs) continue;
 
-        // 5) Metrical 32nd-note arpeggio guard: 5-6 strictly singleton notes locked metronomically to 32nd grid
+        // 5) Metrical grid-lock rejection:
+        //    - 3+ singleton notes near 16th/8th grid spacing with steady IOI -> written-out broken chord / ballad arpeggio
+        //    - 5-6 singleton notes locked metronomically to 32nd grid -> written-out 32nd-note arpeggio
         const allSingletons = sliceGroup.every((si) => rollSlices[si].indices.length === 1);
-        if (sliceGroup.length >= 5 && allSingletons && avgStepMs >= thirtySecondMs * 0.85) {
+        if (allSingletons && sliceGroup.length >= 3) {
           let minStep = Infinity;
           let maxStep = 0;
           for (let k = 1; k < sliceGroup.length; k++) {
@@ -1264,7 +1281,15 @@ export function preprocessOrnaments(
             if (st < minStep) minStep = st;
             if (st > maxStep) maxStep = st;
           }
-          if (maxStep - minStep <= 10) continue;
+          if (
+            avgStepMs >= sixteenthMs * 0.72 &&
+            maxStep - minStep <= Math.max(18, avgStepMs * 0.22)
+          ) {
+            continue;
+          }
+          if (sliceGroup.length >= 5 && avgStepMs >= thirtySecondMs * 0.85 && maxStep - minStep <= 10) {
+            continue;
+          }
         }
 
         // 6) Smart Beat-Snapped Alignment (on-the-beat vs before-the-beat piano roll!)

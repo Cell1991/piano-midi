@@ -33,6 +33,78 @@ export type {
 export { midiToVexKey } from './quantizer/types';
 export { getEffectiveTimeSignature } from './quantizer/rhythm';
 
+function singleTrackNoteKey(n: ParsedMidiNote): string {
+  return `${n.track}:${n.note}:${Math.round(n.startTimeMs)}:${Math.round(n.durationMs)}`;
+}
+
+/**
+ * Cluster-aware dynamic hand splitter for single-track piano MIDI (when track-based RH/LH separation is unavailable).
+ * Preserves unified LH accompaniment chords & broken chords (e.g. [C3, G3, C4, E4]) on the Bass staff
+ * instead of rigidly slicing at A3 (MIDI 57), while keeping middle-register RH melodies/voices on Treble.
+ */
+function computeSingleTrackBassSet<T extends ParsedMidiNote>(
+  notes: T[],
+  localWindowMs: number
+): Set<string> {
+  const bassKeys = new Set<string>();
+  const bassNotes = new Set<T>();
+  for (const n of notes) {
+    if (n.note < 57) {
+      bassNotes.add(n);
+      bassKeys.add(singleTrackNoteKey(n));
+    }
+  }
+  if (bassNotes.size === 0) return bassKeys;
+
+  const sortedMiddle = notes
+    .filter((n) => n.note >= 57 && n.note <= 64)
+    .sort((a, b) => a.note - b.note || a.startTimeMs - b.startTimeMs);
+
+  for (const n of sortedMiddle) {
+    let localBassAnchor = Infinity;
+    let nearestLowerLhDist = Infinity;
+    let nearestHigherRhDist = Infinity;
+    let hasActiveHighRh = false;
+
+    for (const other of notes) {
+      if (other === n) continue;
+      if (Math.abs(other.startTimeMs - n.startTimeMs) > localWindowMs) continue;
+      if (bassNotes.has(other)) {
+        if (other.note < 55 && other.note < localBassAnchor) {
+          localBassAnchor = other.note;
+        }
+        if (other.note < n.note) {
+          const d = n.note - other.note;
+          if (d < nearestLowerLhDist) nearestLowerLhDist = d;
+        }
+      } else if (other.note >= 65 && other.note > n.note) {
+        if (other.note >= 67) hasActiveHighRh = true;
+        const d = other.note - n.note;
+        if (d < nearestHigherRhDist) nearestHigherRhDist = d;
+      }
+    }
+
+    if (!Number.isFinite(localBassAnchor)) continue;
+
+    const withinOctaveOfAnchor = n.note <= localBassAnchor + 12;
+    const smoothLhExtension = nearestLowerLhDist <= 7 && n.note <= localBassAnchor + 16;
+    const clearGapFromRh =
+      !Number.isFinite(nearestHigherRhDist) ||
+      (nearestHigherRhDist >= 6 && nearestHigherRhDist > nearestLowerLhDist);
+
+    if (
+      (withinOctaveOfAnchor || smoothLhExtension) &&
+      clearGapFromRh &&
+      (hasActiveHighRh || !Number.isFinite(nearestHigherRhDist))
+    ) {
+      bassNotes.add(n);
+      bassKeys.add(singleTrackNoteKey(n));
+    }
+  }
+
+  return bassKeys;
+}
+
 /**
  * Quantizes a ParsedMidiFile into adaptive 32nd-note (เขบ็ตสามชั้น) precision Grand Staff measures
  * following classical music engraving rules (Behind Bars):
@@ -95,11 +167,12 @@ export function quantizeMidiToMeasures(
     }
   }
 
-  // Detect single-track monophonic vocal/lead melody so male & female vocal lines stay unbroken on one staff
+  // Detect single-track monophonic vocal/lead melody so male & female vocal lines stay unbroken on one staff.
+  // Recordings with CC64 sustain pedal events are piano performances, never monophonic vocal leads.
   let isSingleTrackMelody = false;
   let singleMelodyToTreble = true;
   let singleMelodyTenor8vb = false;
-  if (trackPitchSum.size === 1 && song.notes.length >= 4) {
+  if (trackPitchSum.size === 1 && song.notes.length >= 4 && sortedPedalEvents.length === 0) {
     const sortedByStart = [...song.notes].sort((a, b) => a.startTimeMs - b.startTimeMs);
     let overlapCount = 0;
     let minP = 127;
@@ -127,12 +200,20 @@ export function quantizeMidiToMeasures(
     }
   }
 
+  const singleTrackWindowMs = Math.max(550, quarterMs * 1.1);
+  const preSplitBassSet =
+    !isSingleTrackMelody && (rhTrack === null || lhTrack === null)
+      ? computeSingleTrackBassSet(song.notes, singleTrackWindowMs)
+      : null;
+
   const isTrebleHand = (n: ParsedMidiNote): boolean =>
     isSingleTrackMelody
       ? singleMelodyToTreble
       : rhTrack !== null && lhTrack !== null
         ? n.track === rhTrack || (n.track !== lhTrack && n.note >= 60)
-        : n.note >= 57;
+        : preSplitBassSet
+          ? n.note >= 57 && !preSplitBassSet.has(singleTrackNoteKey(n))
+          : n.note >= 57;
 
   const notationNotes = preprocessOrnaments(
     song.notes,
@@ -238,8 +319,9 @@ export function quantizeMidiToMeasures(
         if (bassCarryNotes.length === 0) bassCarrySlots = 0;
       }
     } else {
-      trebleNotes = inMeasure.filter((n) => n.note >= 57);
-      bassNotes = inMeasure.filter((n) => n.note < 57);
+      const barBassKeys = computeSingleTrackBassSet(inMeasure, Math.max(550, localQuarterMs * 1.1));
+      trebleNotes = inMeasure.filter((n) => n.note >= 57 && !barBassKeys.has(singleTrackNoteKey(n)));
+      bassNotes = inMeasure.filter((n) => n.note < 57 || barBassKeys.has(singleTrackNoteKey(n)));
     }
 
     if (bassNotes.length > 0) {
