@@ -14,6 +14,7 @@ import {
   GARDNER_READ_MODULES,
 } from '../engine/GardnerReadManual';
 import { GardnerReadFigure } from '../components/GardnerReadNotationExamples';
+import { ResponsiveSidebarDrawer } from '../components/ui/ResponsiveSidebarDrawer';
 
 interface NotationPageProps {
   onAuditionChord: (midiNotes: number[], durationMs?: number) => void;
@@ -108,91 +109,103 @@ export const NotationPage: React.FC<NotationPageProps> = React.memo(({ onAuditio
   }, [isPlayingDemo, stopDemo, activeLesson, onAuditionChord]);
 
   return (
-    <div className="fixed inset-x-0 bottom-0 top-[56px] z-20 flex overflow-hidden bg-[#F9F8F6] text-[#161614]">
+    <div className="fixed inset-x-0 bottom-0 top-[56px] z-20 flex flex-col overflow-hidden bg-[#F9F8F6] text-[#161614] lg:flex-row">
       {/* Left Archival Curriculum Rail (6 Modules / 26 Chapters) */}
-      <aside className="flex w-[292px] shrink-0 flex-col border-r border-black/[0.07] bg-[#F3F2EE]">
-        <div className="border-b border-black/[0.07] px-4 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#161614] shadow-[0_1px_2px_rgba(22,22,20,0.06)] ring-1 ring-inset ring-black/[0.08]">
-              <BookOpenText size={16} weight="duotone" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="font-editorial text-[21px] font-medium leading-none text-[#161614]">
-                Music Notation
-              </h1>
-              <p className="mt-1 truncate text-[12px] text-[#6B6963]">
-                Gardner Read · 26 Chapters · 500 pp.
-              </p>
-            </div>
-          </div>
-
-          <div className="relative mt-3.5">
-            <MagnifyingGlass
-              size={14}
-              weight="regular"
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#85837C]"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search rules, symbols, chapters..."
-              className="h-9 w-full rounded-lg bg-white pl-8.5 pr-3 text-[13px] text-[#161614] placeholder-[#8E8C85] shadow-[0_1px_2px_rgba(22,22,20,0.04)] ring-1 ring-inset ring-black/[0.09] outline-none transition focus:ring-[#161614]/35"
-            />
-          </div>
-        </div>
-
-        <div className="gallery-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4">
-          {filteredModules.length === 0 ? (
-            <div className="px-2 py-8 text-center text-[13px] text-[#787670]">
-              No matching chapters or notation rules.
-            </div>
-          ) : (
-            filteredModules.map((mod) => (
-              <div key={mod.id}>
-                <div className="mb-1.5 flex items-baseline justify-between px-2.5">
-                  <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#787670]">
-                    {mod.title}
-                  </span>
-                  <span className="font-mono text-[10.5px] text-[#918F88]">
-                    {mod.pagesRange}
-                  </span>
+      <ResponsiveSidebarDrawer
+        title="Music Notation Chapters"
+        triggerLabel="Chapters"
+        activeSummary={activeLesson.title}
+        desktopWidthClass="w-[292px]"
+      >
+        {(close) => (
+          <>
+            <div className="border-b border-black/[0.07] px-4 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#161614] shadow-[0_1px_2px_rgba(22,22,20,0.06)] ring-1 ring-inset ring-black/[0.08]">
+                  <BookOpenText size={16} weight="duotone" />
                 </div>
-                <div className="space-y-0.5">
-                  {mod.lessons.map((lesson) => {
-                    const active = lesson.id === activeLesson.id;
-                    return (
-                      <button
-                        key={lesson.id}
-                        type="button"
-                        onClick={() => selectLesson(lesson.id)}
-                        className={`w-full rounded-lg px-3 py-2 text-left transition ${
-                          active
-                            ? 'bg-white text-[#161614] shadow-[inset_3px_0_0_0_#9A5B13,0_1px_2px_rgba(22,22,20,0.06),0_0_0_1px_rgba(22,22,20,0.07)]'
-                            : 'text-[#4A4945] hover:bg-black/[0.04] hover:text-[#161614]'
-                        }`}
-                      >
-                        <div className={`text-[13px] leading-snug ${active ? 'font-semibold' : 'font-medium'}`}>
-                          {lesson.title}
-                        </div>
-                        <div className="mt-0.5 flex items-center justify-between font-mono text-[11px] text-[#85837C]">
-                          <span>{lesson.chaptersLabel}</span>
-                          <span>{lesson.pageRange}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
+                <div className="min-w-0">
+                  <h1 className="font-editorial text-[21px] font-medium leading-none text-[#161614]">
+                    Music Notation
+                  </h1>
+                  <p className="mt-1 truncate text-[12px] text-[#6B6963]">
+                    Gardner Read · 26 Chapters · 500 pp.
+                  </p>
                 </div>
               </div>
-            ))
-          )}
-        </div>
-      </aside>
+
+              <div className="relative mt-3.5">
+                <MagnifyingGlass
+                  size={14}
+                  weight="regular"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#85837C]"
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search rules, symbols, chapters..."
+                  className="h-9 w-full rounded-lg bg-white pl-8.5 pr-3 text-[13px] text-[#161614] placeholder-[#8E8C85] shadow-[0_1px_2px_rgba(22,22,20,0.04)] ring-1 ring-inset ring-black/[0.09] outline-none transition focus:ring-[#161614]/35"
+                />
+              </div>
+            </div>
+
+            <div className="gallery-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4">
+              {filteredModules.length === 0 ? (
+                <div className="px-2 py-8 text-center text-[13px] text-[#787670]">
+                  No matching chapters or notation rules.
+                </div>
+              ) : (
+                filteredModules.map((mod) => (
+                  <div key={mod.id}>
+                    <div className="mb-1.5 flex items-baseline justify-between px-2.5">
+                      <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#787670]">
+                        {mod.title}
+                      </span>
+                      <span className="font-mono text-[10.5px] text-[#918F88]">
+                        {mod.pagesRange}
+                      </span>
+                    </div>
+                    <div className="space-y-0.5">
+                      {mod.lessons.map((lesson) => {
+                        const active = lesson.id === activeLesson.id;
+                        return (
+                          <button
+                            key={lesson.id}
+                            type="button"
+                            onClick={() => {
+                              selectLesson(lesson.id);
+                              close();
+                            }}
+                            className={`w-full rounded-lg px-3 py-2 text-left transition ${
+                              active
+                                ? 'bg-white text-[#161614] shadow-[inset_3px_0_0_0_#9A5B13,0_1px_2px_rgba(22,22,20,0.06),0_0_0_1px_rgba(22,22,20,0.07)]'
+                                : 'text-[#4A4945] hover:bg-black/[0.04] hover:text-[#161614]'
+                            }`}
+                          >
+                            <div className={`text-[13px] leading-snug ${active ? 'font-semibold' : 'font-medium'}`}>
+                              {lesson.title}
+                            </div>
+                            <div className="mt-0.5 flex items-center justify-between font-mono text-[11px] text-[#85837C]">
+                              <span>{lesson.chaptersLabel}</span>
+                              <span>{lesson.pageRange}</span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        )}
+      </ResponsiveSidebarDrawer>
 
       {/* Main Editorial Reading Stage */}
       <main
         ref={mainScrollRef}
-        className="gallery-scroll min-w-0 flex-1 overflow-y-auto px-10 py-8"
+        className="gallery-scroll min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-10 lg:py-8"
       >
         <div className="mx-auto max-w-[880px] space-y-7 pb-14">
           {/* Lesson Hero Header */}

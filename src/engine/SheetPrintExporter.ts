@@ -1,25 +1,16 @@
 import {
   Accidental,
-  Articulation,
   BarlineType,
   Beam,
-  Dot,
   Formatter,
   Fraction,
-  GraceNote,
-  GraceNoteGroup,
-  ModifierPosition,
   MultiMeasureRest,
-  Ornament,
   Renderer,
   RepeatNote,
   Stave,
   StaveConnector,
   StaveNote,
-  Stroke,
   TextBracket,
-  Tremolo,
-  Tuplet,
   Voice,
 } from 'vexflow';
 import { ParsedMidiFile } from '../types/midi';
@@ -27,11 +18,15 @@ import { DetectedKey } from './KeyDetector';
 import { exportScoreToMusicXml } from './MusicXmlExporter';
 import { chordToRomanNumeral } from './RomanNumeralAnalyzer';
 import {
-  QuantizedDuration,
   QuantizedMeasure,
   QuantizedNotationEvent,
   getEffectiveTimeSignature,
 } from './SheetMusicQuantizer';
+import {
+  attachVexArticulations,
+  buildVexStaveNotes,
+  buildVexTuplets,
+} from './VexFlowMeasureBuilder';
 import {
   LogicalPedalSpan,
   computeSafeDynamicPosition,
@@ -48,7 +43,6 @@ import {
   enforceCrossBarTiedAccidentals,
   findMatchingTieIndexes,
   measureNoteInkBounds,
-  toClassicalAlternatingTremoloConfig,
 } from './SmuflEngraver';
 
 export interface PrintScoreOptions {
@@ -180,205 +174,6 @@ export function buildPrintLayoutItems(
   }
 
   return items;
-}
-
-function toVexNumDur(dur: QuantizedDuration, isRest: boolean): string {
-  const s = isRest ? 'r' : '';
-  switch (dur) {
-    case 'w':
-      return `1${s}`;
-    case 'hdd':
-      return `2dd${s}`;
-    case 'hd':
-      return `2d${s}`;
-    case 'h':
-      return `2${s}`;
-    case 'qdd':
-      return `4dd${s}`;
-    case 'qd':
-      return `4d${s}`;
-    case 'q':
-      return `4${s}`;
-    case '8d':
-      return `8d${s}`;
-    case '8':
-      return `8${s}`;
-    case '16d':
-      return `16d${s}`;
-    case '16':
-      return `16${s}`;
-    case '32d':
-      return `32d${s}`;
-    case '32':
-      return `32${s}`;
-    case '64':
-      return `64${s}`;
-  }
-}
-
-function countDots(dur: QuantizedDuration): number {
-  if (dur.endsWith('dd')) return 2;
-  if (dur.endsWith('d')) return 1;
-  return 0;
-}
-
-function buildPrintNotes(
-  events: QuantizedNotationEvent[],
-  clef: 'treble' | 'bass',
-  tsNum: number,
-  tsDen: number,
-  forcedStem?: 1 | -1
-): StaveNote[] {
-  return events.map((ev, evIdx) => {
-    const dots = countDots(ev.duration);
-    if (ev.isRest) {
-      if (ev.isWholeBarRest) {
-        return new StaveNote({
-          clef,
-          keys: [clef === 'treble' ? 'd/5' : 'f/3'],
-          duration: '1r',
-          alignCenter: true,
-          durationOverride: new Fraction(tsNum, tsDen),
-        });
-      }
-      const restKey =
-        forcedStem === 1
-          ? clef === 'treble'
-            ? 'e/5'
-            : 'g/3'
-          : forcedStem === -1
-            ? clef === 'treble'
-              ? 'g/4'
-              : 'b/2'
-            : clef === 'treble'
-              ? 'b/4'
-              : 'd/3';
-      const rn = new StaveNote({
-        clef,
-        keys: [restKey],
-        duration: toVexNumDur(ev.duration, true),
-      });
-      for (let d = 0; d < dots; d++) Dot.buildAndAttach([rn], { all: true });
-      return rn;
-    }
-
-    const prevEv = evIdx > 0 ? events[evIdx - 1] : undefined;
-    const nextEv = evIdx + 1 < events.length ? events[evIdx + 1] : undefined;
-    const isPairedStart =
-      ev.tremolo !== undefined &&
-      ev.tremoloPairId !== undefined &&
-      ev.tremoloPairRole === 'start' &&
-      nextEv?.tremoloPairId === ev.tremoloPairId &&
-      nextEv?.tremoloPairRole === 'end';
-    const isPairedEnd =
-      ev.tremolo !== undefined &&
-      ev.tremoloPairId !== undefined &&
-      ev.tremoloPairRole === 'end' &&
-      prevEv?.tremoloPairId === ev.tremoloPairId &&
-      prevEv?.tremoloPairRole === 'start';
-
-    let effStem = forcedStem;
-    if (!effStem && (isPairedStart || isPairedEnd)) {
-      const partner = isPairedStart ? nextEv! : prevEv!;
-      const rankOf = (k: string): number => {
-        const m = /^([a-g])[#b]?\/(\d+)$/i.exec(k);
-        if (!m) return 34;
-        return Number(m[2]) * 7 + Math.max(0, 'cdefgab'.indexOf(m[1].toLowerCase()));
-      };
-      const allKeys = [...ev.keys, ...partner.keys];
-      const avgRank = allKeys.reduce((acc, k) => acc + rankOf(k), 0) / Math.max(1, allKeys.length);
-      effStem = avgRank >= (clef === 'treble' ? 34 : 22) ? -1 : 1;
-    }
-
-    const baseCfg = effStem
-      ? {
-          clef,
-          keys: ev.keys,
-          duration: toVexNumDur(ev.duration, false),
-          stemDirection: effStem,
-          autoStem: false,
-        }
-      : {
-          clef,
-          keys: ev.keys,
-          duration: toVexNumDur(ev.duration, false),
-          autoStem: true,
-        };
-    const altCfg =
-      (isPairedStart || isPairedEnd) && ev.tremolo
-        ? toClassicalAlternatingTremoloConfig(baseCfg, ev.duration, ev.tremolo)
-        : null;
-    const sn = new StaveNote(altCfg ?? baseCfg);
-
-    for (let d = 0; d < dots; d++) Dot.buildAndAttach([sn], { all: true });
-    if (ev.arpeggio && ev.keys.length >= 2) {
-      sn.addModifier(
-        new Stroke(ev.arpeggio === 'down' ? Stroke.Type.ROLL_UP : Stroke.Type.ARPEGGIO_DIRECTIONLESS)
-      );
-    }
-    if (ev.ornament) {
-      const orn = new Ornament(ev.ornament);
-      if (ev.ornamentAccidental) orn.setUpperAccidental(ev.ornamentAccidental);
-      sn.addModifier(orn);
-    }
-    if (ev.tremolo && !isPairedStart && !isPairedEnd) {
-      sn.addModifier(new Tremolo(ev.tremolo));
-    }
-    if (ev.graceNotes && ev.graceNotes.length > 0) {
-      const single = ev.graceNotes.length === 1;
-      const gObjs = ev.graceNotes.map(
-        (gn) => new GraceNote({ clef, keys: gn.keys, duration: single ? '8' : '16', slash: single })
-      );
-      const grp = new GraceNoteGroup(gObjs, true);
-      if (!single) grp.beamNotes();
-      sn.addModifier(grp);
-    }
-    return sn;
-  });
-}
-
-function buildPrintTuplets(events: QuantizedNotationEvent[], notes: StaveNote[]): Tuplet[] {
-  const out: Tuplet[] = [];
-  let i = 0;
-  while (i < events.length) {
-    const t = events[i].tuplet;
-    if (!t) {
-      i++;
-      continue;
-    }
-    const group: StaveNote[] = [];
-    const gid = t.groupId;
-    while (i < events.length && events[i].tuplet?.groupId === gid) {
-      if (notes[i]) group.push(notes[i]);
-      i++;
-    }
-    if (group.length >= 2) {
-      out.push(
-        new Tuplet(group, {
-          numNotes: t.numNotes,
-          notesOccupied: t.notesOccupied,
-          bracketed: true,
-          location: Tuplet.LOCATION_BOTTOM,
-        })
-      );
-    }
-  }
-  return out;
-}
-
-function attachPrintArticulations(events: QuantizedNotationEvent[], notes: StaveNote[]): void {
-  events.forEach((ev, i) => {
-    if (ev.isRest) return;
-    const sn = notes[i];
-    if (!sn) return;
-    const pos = sn.getStemDirection() === 1 ? ModifierPosition.BELOW : ModifierPosition.ABOVE;
-    if (ev.staccatissimo) sn.addModifier(new Articulation('av').setPosition(pos));
-    else if (ev.staccato) sn.addModifier(new Articulation('a.').setPosition(pos));
-    if (ev.tenuto) sn.addModifier(new Articulation('a-').setPosition(pos));
-    if (ev.marcato) sn.addModifier(new Articulation('a^').setPosition(ModifierPosition.ABOVE));
-    else if (ev.accent) sn.addModifier(new Articulation('a>').setPosition(pos));
-    if (ev.fermata) sn.addModifier(new Articulation('a@a').setPosition(ModifierPosition.ABOVE));
-  });
 }
 
 function escapeHtml(text: string): string {
@@ -641,22 +436,50 @@ export function printEngravedScorePdf(
 
         const tN1: (StaveNote | RepeatNote)[] = item.trebleSimile
           ? [new RepeatNote('1', { duration: 'w', durationOverride: new Fraction(tsNum, tsDen) })]
-          : buildPrintNotes(m.treble, 'treble', tsNum, tsDen, hasTV2 ? 1 : undefined);
+          : buildVexStaveNotes(m.treble, 'treble', {
+              mode: 'print',
+              tsNum,
+              tsDen,
+              forcedStemDirection: hasTV2 ? 1 : undefined,
+              voiceIndex: 1,
+            });
         const tN2 =
-          hasTV2 && m.trebleVoice2 ? buildPrintNotes(m.trebleVoice2, 'treble', tsNum, tsDen, -1) : [];
+          hasTV2 && m.trebleVoice2
+            ? buildVexStaveNotes(m.trebleVoice2, 'treble', {
+                mode: 'print',
+                tsNum,
+                tsDen,
+                forcedStemDirection: -1,
+                voiceIndex: 2,
+              })
+            : [];
         const bN1: (StaveNote | RepeatNote)[] = item.bassSimile
           ? [new RepeatNote('1', { duration: 'w', durationOverride: new Fraction(tsNum, tsDen) })]
-          : buildPrintNotes(m.bass, bassClef, tsNum, tsDen, hasBV2 ? 1 : undefined);
+          : buildVexStaveNotes(m.bass, bassClef, {
+              mode: 'print',
+              tsNum,
+              tsDen,
+              forcedStemDirection: hasBV2 ? 1 : undefined,
+              voiceIndex: 1,
+            });
         const bN2 =
-          hasBV2 && m.bassVoice2 ? buildPrintNotes(m.bassVoice2, bassClef, tsNum, tsDen, -1) : [];
+          hasBV2 && m.bassVoice2
+            ? buildVexStaveNotes(m.bassVoice2, bassClef, {
+                mode: 'print',
+                tsNum,
+                tsDen,
+                forcedStemDirection: -1,
+                voiceIndex: 2,
+              })
+            : [];
 
         const tStaveN1 = item.trebleSimile ? [] : (tN1 as StaveNote[]);
         const bStaveN1 = item.bassSimile ? [] : (bN1 as StaveNote[]);
 
-        const tTup1 = item.trebleSimile ? [] : buildPrintTuplets(m.treble, tStaveN1);
-        const tTup2 = hasTV2 && m.trebleVoice2 ? buildPrintTuplets(m.trebleVoice2, tN2) : [];
-        const bTup1 = item.bassSimile ? [] : buildPrintTuplets(m.bass, bStaveN1);
-        const bTup2 = hasBV2 && m.bassVoice2 ? buildPrintTuplets(m.bassVoice2, bN2) : [];
+        const tTup1 = item.trebleSimile ? [] : buildVexTuplets(m.treble, tStaveN1);
+        const tTup2 = hasTV2 && m.trebleVoice2 ? buildVexTuplets(m.trebleVoice2, tN2) : [];
+        const bTup1 = item.bassSimile ? [] : buildVexTuplets(m.bass, bStaveN1);
+        const bTup2 = hasBV2 && m.bassVoice2 ? buildVexTuplets(m.bassVoice2, bN2) : [];
 
         const tV1 = new Voice({ numBeats: tsNum, beatValue: tsDen }).setStrict(false).addTickables(tN1);
         const tV2 = hasTV2 ? new Voice({ numBeats: tsNum, beatValue: tsDen }).setStrict(false).addTickables(tN2) : null;
@@ -742,11 +565,11 @@ export function printEngravedScorePdf(
               })
             : [];
 
-        if (!item.trebleSimile) attachPrintArticulations(m.treble, tStaveN1);
-        if (m.trebleVoice2 && tN2.length > 0) attachPrintArticulations(m.trebleVoice2, tN2);
+        if (!item.trebleSimile) attachVexArticulations(m.treble, tStaveN1, { mode: 'print' });
+        if (m.trebleVoice2 && tN2.length > 0) attachVexArticulations(m.trebleVoice2, tN2, { mode: 'print' });
         if (!isMelodyOnly) {
-          if (!item.bassSimile) attachPrintArticulations(m.bass, bStaveN1);
-          if (m.bassVoice2 && bN2.length > 0) attachPrintArticulations(m.bassVoice2, bN2);
+          if (!item.bassSimile) attachVexArticulations(m.bass, bStaveN1, { mode: 'print' });
+          if (m.bassVoice2 && bN2.length > 0) attachVexArticulations(m.bassVoice2, bN2, { mode: 'print' });
         }
 
         const rightEndMargin = hasEndClefChange ? 32 : 14;
