@@ -6,3 +6,4 @@ dist
 server/data/
 server/.venv/
 server/__pycache__/
+*.pdf
