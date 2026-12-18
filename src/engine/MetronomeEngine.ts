@@ -50,6 +50,11 @@ export class MetronomeEngine {
   private lastTriggeredBeat = -1;
   private freeTimer: number | null = null;
   private freeBeatCount = 0;
+  private nextNoteTime = 0;
+  private readonly scheduleAheadSec = 0.1;
+  private readonly lookaheadMs = 25;
+  private pendingBeatTimers = new Set<number>();
+  private fallbackNextBeatMs = 0;
 
   private beatListeners = new Set<(beatInBar: number) => void>();
 
@@ -105,7 +110,7 @@ export class MetronomeEngine {
     }
   }
 
-  public playClick(isDownbeat: boolean): void {
+  public playClick(isDownbeat: boolean, atTime?: number): void {
     if (!this.enabled) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.gainNode) return;
@@ -114,17 +119,17 @@ export class MetronomeEngine {
     if (ctx.state === 'suspended') {
       void ctx.resume().then(() => {
         if (this.enabled && this.ctx === ctx) {
-          this.scheduleClick(ctx, accent);
+          this.scheduleClick(ctx, accent, atTime);
         }
       });
       return;
     }
 
-    this.scheduleClick(ctx, accent);
+    this.scheduleClick(ctx, accent, atTime);
   }
 
-  private scheduleClick(ctx: AudioContext, accent: boolean): void {
-    const now = ctx.currentTime;
+  private scheduleClick(ctx: AudioContext, accent: boolean, atTime?: number): void {
+    const now = Math.max(ctx.currentTime, atTime ?? ctx.currentTime);
 
     if (this.soundPreset === 'marimba') {
       // Warm wooden marimba / kalimba tap
@@ -270,19 +275,87 @@ export class MetronomeEngine {
     this.stopFreeMode();
     if (!this.enabled) return;
 
-    const stepMs = (60000 / Math.max(30, this.bpm)) * (4 / this.beatUnit);
     this.freeBeatCount = 0;
+    const ctx = this.ensureContext();
+    const getStepSec = () => (60 / Math.max(30, this.bpm)) * (4 / Math.max(1, this.beatUnit));
 
-    const fire = () => {
-      if (!this.enabled) return;
-      const beatInBar = this.freeBeatCount % Math.max(1, this.beatsPerBar);
-      this.playClick(beatInBar === 0);
-      this.emitBeat(beatInBar);
-      this.freeBeatCount++;
+    if (ctx && this.gainNode) {
+      // Sample-accurate Web Audio lookahead scheduler:
+      // schedules clicks ~100ms ahead on AudioContext hardware clock, driven by a ~25ms tick.
+      this.nextNoteTime = ctx.currentTime + 0.005;
+
+      const scheduleAhead = () => {
+        if (!this.enabled) {
+          this.stopFreeMode();
+          return;
+        }
+        const activeCtx = this.ctx;
+        if (!activeCtx || !this.gainNode) return;
+
+        if (activeCtx.state === 'suspended') {
+          void activeCtx.resume();
+          this.nextNoteTime = Math.max(this.nextNoteTime, activeCtx.currentTime + 0.005);
+          return;
+        }
+
+        // Prevent a burst of queued clicks after a long background tab throttle
+        if (this.nextNoteTime < activeCtx.currentTime - 0.15) {
+          this.nextNoteTime = activeCtx.currentTime + 0.005;
+        }
+
+        const horizon = activeCtx.currentTime + this.scheduleAheadSec;
+        while (this.nextNoteTime < horizon) {
+          const scheduledTime = this.nextNoteTime;
+          const beatInBar = this.freeBeatCount % Math.max(1, this.beatsPerBar);
+          const accent = beatInBar === 0 && this.accentDownbeat;
+
+          this.scheduleClick(activeCtx, accent, scheduledTime);
+
+          const delayMs = Math.max(0, (scheduledTime - activeCtx.currentTime) * 1000);
+          if (delayMs <= 8) {
+            this.emitBeat(beatInBar);
+          } else {
+            const tid = window.setTimeout(() => {
+              this.pendingBeatTimers.delete(tid);
+              if (this.enabled && this.freeTimer !== null) {
+                this.emitBeat(beatInBar);
+              }
+            }, delayMs);
+            this.pendingBeatTimers.add(tid);
+          }
+
+          this.freeBeatCount++;
+          this.nextNoteTime += getStepSec();
+        }
+      };
+
+      scheduleAhead();
+      this.freeTimer = window.setInterval(scheduleAhead, this.lookaheadMs);
+      return;
+    }
+
+    // Fallback for environments without Web Audio (e.g. headless tests)
+    if (typeof window === 'undefined') return;
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.fallbackNextBeatMs = nowPerf;
+    const tickFallback = () => {
+      if (!this.enabled) {
+        this.stopFreeMode();
+        return;
+      }
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (this.fallbackNextBeatMs < now - 150) {
+        this.fallbackNextBeatMs = now;
+      }
+      while (this.fallbackNextBeatMs <= now) {
+        const beatInBar = this.freeBeatCount % Math.max(1, this.beatsPerBar);
+        this.emitBeat(beatInBar);
+        this.freeBeatCount++;
+        this.fallbackNextBeatMs += getStepSec() * 1000;
+      }
     };
-
-    fire();
-    this.freeTimer = window.setInterval(fire, stepMs);
+    tickFallback();
+    this.freeTimer = window.setInterval(tickFallback, this.lookaheadMs);
   }
 
   public stopFreeMode(): void {
@@ -290,5 +363,9 @@ export class MetronomeEngine {
       clearInterval(this.freeTimer);
       this.freeTimer = null;
     }
+    for (const tid of this.pendingBeatTimers) {
+      clearTimeout(tid);
+    }
+    this.pendingBeatTimers.clear();
   }
 }

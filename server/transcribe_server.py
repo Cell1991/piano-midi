@@ -1,4 +1,5 @@
 import asyncio
+import math
 import os
 import re
 import shutil
@@ -3211,6 +3212,23 @@ def native_audio_set_vst3_param(req: NativeVst3ParamRequest):
     return native_engine.set_vst3_parameter(req.name, req.value)
 
 
+def _parse_ws_midi_int(raw: Any, *, default: int | None = None, min_val: int = 0, max_val: int = 127) -> int | None:
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        return None
+    val = int(raw)
+    if val < min_val or val > max_val:
+        return None
+    return val
+
+
+def _parse_ws_clamped_int(raw: Any, *, min_val: int = 0, max_val: int = 127) -> int | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        return None
+    return max(min_val, min(max_val, int(raw)))
+
+
 @app.websocket("/ws/native-audio")
 async def native_audio_ws(ws: WebSocket):
     await ws.accept()
@@ -3229,14 +3247,27 @@ async def native_audio_ws(ws: WebSocket):
     telem_task = asyncio.create_task(_telemetry_loop())
     try:
         while True:
-            msg = await ws.receive_json()
+            try:
+                msg = await ws.receive_json()
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(msg, dict):
+                continue
             kind = msg.get("kind")
             if kind == "on":
-                native_engine.enqueue_note_on(int(msg.get("note", 60)), int(msg.get("velocity", 96)))
+                note = _parse_ws_midi_int(msg.get("note"), default=60)
+                velocity = _parse_ws_midi_int(msg.get("velocity"), default=96)
+                if note is None or velocity is None:
+                    continue
+                native_engine.enqueue_note_on(note, velocity)
             elif kind == "off":
-                native_engine.enqueue_note_off(int(msg.get("note", 60)))
+                note = _parse_ws_midi_int(msg.get("note"), default=60)
+                if note is None:
+                    continue
+                native_engine.enqueue_note_off(note)
             elif kind == "sustain":
-                native_engine.enqueue_sustain(bool(msg.get("down", False)))
+                val = _parse_ws_clamped_int(msg.get("value"))
+                native_engine.enqueue_sustain(bool(msg.get("down", False)), value=val)
             elif kind == "panic":
                 native_engine.panic()
     except WebSocketDisconnect:

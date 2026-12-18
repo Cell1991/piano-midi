@@ -609,6 +609,63 @@ def _render_studio_block(
     return active_count, peak_abs
 
 
+@njit(nogil=True, cache=True)
+def _read_jam_ring_hermite(
+    ring: np.ndarray,
+    cap: int,
+    r_pos: float,
+    rate: float,
+    frames: int,
+    outdata: np.ndarray,
+) -> float:
+    """
+    Zero-allocation, zero-GIL 4-point cubic Hermite (Catmull-Rom) fractional resampler
+    reading from circular stereo Jam Send ring buffer to smoothly compensate DAC vs
+    virtual-cable clock drift without pointer snaps or silence dropouts.
+    """
+    pos = r_pos
+    cap_f = float(cap)
+    for i in range(frames):
+        i1 = int(pos)
+        t = pos - float(i1)
+        if i1 >= cap:
+            i1 -= cap
+        i0 = i1 - 1
+        if i0 < 0:
+            i0 += cap
+        i2 = i1 + 1
+        if i2 >= cap:
+            i2 -= cap
+        i3 = i2 + 1
+        if i3 >= cap:
+            i3 -= cap
+
+        # Left channel
+        y0 = float(ring[i0, 0])
+        y1 = float(ring[i1, 0])
+        y2 = float(ring[i2, 0])
+        y3 = float(ring[i3, 0])
+        c1 = 0.5 * (y2 - y0)
+        c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+        c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
+        outdata[i, 0] = ((c3 * t + c2) * t + c1) * t + y1
+
+        # Right channel
+        y0 = float(ring[i0, 1])
+        y1 = float(ring[i1, 1])
+        y2 = float(ring[i2, 1])
+        y3 = float(ring[i3, 1])
+        c1 = 0.5 * (y2 - y0)
+        c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+        c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
+        outdata[i, 1] = ((c3 * t + c2) * t + c1) * t + y1
+
+        pos += rate
+        if pos >= cap_f:
+            pos -= cap_f
+    return pos
+
+
 # ==================== Sample Bank & Pure-Python SF2 Parser ====================
 
 @dataclass
@@ -1112,9 +1169,13 @@ class NativePianoEngine:
         self._v_env_state = np.zeros(MAX_VOICES, dtype=np.int8)
         self._v_attack_inc = np.zeros(MAX_VOICES, dtype=np.float32)
         self._v_release_mul = np.zeros(MAX_VOICES, dtype=np.float32)
+        self._v_base_rel_sec = np.full(MAX_VOICES, 0.5, dtype=np.float32)
+        self._v_half_damped = np.zeros(MAX_VOICES, dtype=np.int8)
         self._v_age_samples = np.zeros(MAX_VOICES, dtype=np.int64)
         self._sustained_notes: set[int] = set()
         self._sustain_down = False
+        self._sustain_cc = 0
+        self._sustain_depth = 0.0
 
         # Reverb FDN state
         self._init_reverb_buffers(self._sr)
@@ -1124,10 +1185,17 @@ class NativePianoEngine:
         self._buf_jam = np.zeros((2048, 2), dtype=np.float32)
 
         # Lock-free Jam Send ring buffer (SPSC: monitor callback writes, jam callback reads)
+        # with PI-controlled adaptive fractional Hermite resampling for clock drift compensation
         self._jam_ring = np.zeros((self.JAM_RING_CAP, 2), dtype=np.float32)
         self._jam_w = 0
         self._jam_r = 0
-        self._jam_target_fill = 256
+        self._jam_r_pos = 0.0
+        self._jam_rate = 1.0
+        self._jam_err_int = 0.0
+        self._jam_target_fill = 384
+        self._jam_fill_ema = 384.0
+        self._jam_primed = False
+        self._jam_last_sample = np.zeros(2, dtype=np.float32)
 
         # Lock-free incoming MIDI event deque: (kind, a, b)
         # kind: 1=note_on, 0=note_off, 2=sustain, 3=panic
@@ -1191,6 +1259,7 @@ class NativePianoEngine:
             self._rev_idx, self._rev_filt,
             0.2, self._rev_wet_state, 0.8, 0.8, 1, tmp_m, tmp_j,
         )
+        _read_jam_ring_hermite(self._jam_ring, self.JAM_RING_CAP, 0.0, 1.0, 64, tmp_j)
         self._numba_warmed = True
 
     # ==================== Hardware Discovery ====================
@@ -1519,8 +1588,13 @@ class NativePianoEngine:
             self._forward_midi_out([0x80, n, 0])
 
     def enqueue_sustain(self, down: bool, value: int | None = None) -> None:
-        val = max(0, min(127, int(value))) if value is not None else (127 if down else 0)
-        self._event_q.append((2, 1 if down else 0, val))
+        if value is not None:
+            val = max(0, min(127, int(value)))
+            eff_down = val > 22  # > ~0.18 damper lift engages half/full sustain
+        else:
+            val = 127 if down else 0
+            eff_down = bool(down)
+        self._event_q.append((2, 1 if eff_down else 0, val))
         self._forward_midi_out([0xB0, 64, val])
 
     def panic(self) -> None:
@@ -1661,12 +1735,32 @@ class NativePianoEngine:
         self._v_env_state[slot] = 1
         self._v_attack_inc[slot] = attack_inc
         self._v_release_mul[slot] = rel_mul
+        self._v_base_rel_sec[slot] = rel_sec
+        self._v_half_damped[slot] = 0
         self._v_age_samples[slot] = 0
         self._v_active[slot] = 1
+
+    def _compute_release_mul(self, base_rel_sec: float, depth: float = 0.0) -> float:
+        if 0.18 < depth < 0.72:
+            # Smooth half-damper release curve matching Web Audio (1.4x .. 5.5x base release)
+            t = (depth - 0.18) / (0.72 - 0.18)
+            eff_rel_sec = base_rel_sec * (1.4 + 4.1 * (t * t))
+        else:
+            eff_rel_sec = base_rel_sec
+        return math.exp(-3.4 / max(1.0, eff_rel_sec * self._sr))
+
+    def _apply_half_damper_to_note_rt(self, note: int, depth: float) -> None:
+        for vi in range(MAX_VOICES):
+            if self._v_active[vi] and self._v_note[vi] == note and self._v_released[vi] == 0:
+                self._v_release_mul[vi] = self._compute_release_mul(float(self._v_base_rel_sec[vi]), depth)
+                self._v_half_damped[vi] = 1
+                self._v_env_state[vi] = 3
 
     def _release_note_rt(self, note: int, by_pedal: bool, now_s: float) -> None:
         for vi in range(MAX_VOICES):
             if self._v_active[vi] and self._v_note[vi] == note and self._v_released[vi] == 0:
+                self._v_release_mul[vi] = self._compute_release_mul(float(self._v_base_rel_sec[vi]), 0.0)
+                self._v_half_damped[vi] = 0
                 self._v_released[vi] = 1
                 self._v_rel_by_pedal[vi] = 1 if by_pedal else 0
                 self._v_rel_time[vi] = now_s
@@ -1682,19 +1776,33 @@ class NativePianoEngine:
             if kind == 1:
                 self._handle_note_on_rt(bank, a, b)
             elif kind == 0:
-                if self._sustain_down:
+                if self._sustain_depth >= 0.72:
                     self._sustained_notes.add(a)
+                elif self._sustain_depth > 0.18:
+                    self._sustained_notes.add(a)
+                    self._apply_half_damper_to_note_rt(a, self._sustain_depth)
                 else:
                     self._release_note_rt(a, False, now_s)
             elif kind == 2:
-                pressed = a != 0
-                if pressed != self._sustain_down:
-                    self._sustain_down = pressed
-                    if not pressed:
+                val = max(0, min(127, int(b))) if b > 0 else (127 if a != 0 else 0)
+                prev_depth = self._sustain_depth
+                depth = val / 127.0
+                self._sustain_cc = val
+                self._sustain_depth = depth
+                self._sustain_down = depth > 0.18
+
+                if depth <= 0.18:
+                    if self._sustained_notes:
                         for n in list(self._sustained_notes):
                             self._release_note_rt(n, True, now_s)
                         self._sustained_notes.clear()
-                    else:
+                elif depth >= 0.72:
+                    # Dampers fully lifted: un-damp any half-damped voices so they ring freely
+                    for vi in range(MAX_VOICES):
+                        if self._v_active[vi] and self._v_half_damped[vi] == 1:
+                            self._v_half_damped[vi] = 0
+                            self._v_env_state[vi] = 2
+                    if prev_depth <= 0.18:
                         # Authentic catch-pedaling: catch freshly finger-released strings (< 95ms)
                         for vi in range(MAX_VOICES):
                             if (
@@ -1705,15 +1813,34 @@ class NativePianoEngine:
                                 and 0.0 <= (now_s - self._v_rel_time[vi]) <= 0.095
                             ):
                                 self._v_released[vi] = 0
+                                self._v_half_damped[vi] = 0
                                 self._v_env_state[vi] = 2
                                 self._sustained_notes.add(int(self._v_note[vi]))
+                else:
+                    # Half-pedal zone (0.18 < depth < 0.72): catch fresh releases & scale damper decay
+                    if prev_depth <= 0.18:
+                        for vi in range(MAX_VOICES):
+                            if (
+                                self._v_active[vi]
+                                and self._v_released[vi] == 1
+                                and self._v_rel_by_pedal[vi] == 0
+                                and self._v_env_state[vi] == 3
+                                and 0.0 <= (now_s - self._v_rel_time[vi]) <= 0.095
+                            ):
+                                self._v_released[vi] = 0
+                                self._sustained_notes.add(int(self._v_note[vi]))
+                    for n in self._sustained_notes:
+                        self._apply_half_damper_to_note_rt(n, depth)
             elif kind == 3:
+                self._sustain_cc = 0
+                self._sustain_depth = 0.0
                 self._sustain_down = False
                 self._sustained_notes.clear()
                 for vi in range(MAX_VOICES):
                     if self._v_active[vi]:
                         self._v_env_state[vi] = 4
                         self._v_released[vi] = 1
+                        self._v_half_damped[vi] = 0
 
     # ==================== Real-Time PortAudio Callbacks ====================
 
@@ -1726,8 +1853,13 @@ class NativePianoEngine:
                 break
             events.append(ev)
             if ev[0] == 2:
-                self._sustain_down = ev[1] != 0
+                val = max(0, min(127, int(ev[2]))) if ev[2] > 0 else (127 if ev[1] != 0 else 0)
+                self._sustain_cc = val
+                self._sustain_depth = val / 127.0
+                self._sustain_down = self._sustain_depth > 0.18
             elif ev[0] == 3:
+                self._sustain_cc = 0
+                self._sustain_depth = 0.0
                 self._sustain_down = False
         return events
 
@@ -1759,6 +1891,7 @@ class NativePianoEngine:
                     jam_include_reverb=self._jam_reverb,
                     apply_voicing_eq=True,
                     makeup=sfz_makeup,
+                    sustain_depth=self._sustain_depth,
                 )
             else:
                 mon_view = np.clip(dry_stereo * np.float32(self._monitor_vol * sfz_makeup), -0.95, 0.95)
@@ -1777,6 +1910,7 @@ class NativePianoEngine:
                     jam_include_reverb=self._jam_reverb,
                     apply_voicing_eq=False,
                     makeup=1.05,
+                    sustain_depth=self._sustain_depth,
                 )
             else:
                 mon_view = np.clip(dry_stereo * np.float32(self._monitor_vol), -0.95, 0.95)
@@ -1806,9 +1940,10 @@ class NativePianoEngine:
                     jam_include_reverb=self._jam_reverb,
                     apply_voicing_eq=True,
                     makeup=1.64,
+                    sustain_depth=self._sustain_depth,
                 )
             else:
-                symp = 1.28 if self._sustain_down else 1.0
+                symp = 1.0 + 0.28 * self._sustain_depth
                 wet_target = min(0.68, self._reverb_mix * 0.9 * symp)
                 active_cnt, peak_abs = _render_studio_block(
                     frames, float(self._sr),
@@ -1847,26 +1982,93 @@ class NativePianoEngine:
         if status:
             self._xruns += 1
         cap = self.JAM_RING_CAP
+        cap_f = float(cap)
         w = self._jam_w
-        r = self._jam_r
-        avail = (w - r) % cap
+        target = float(self._jam_target_fill)
 
-        # Drift guard: keep Jam Send pinned cleanly near target_fill (~5ms) over hours of play
-        max_lag = max(512, self._jam_target_fill * 3)
-        if avail > max_lag:
-            r = (w - self._jam_target_fill) % cap
-            avail = self._jam_target_fill
+        if not self._jam_primed:
+            avail_init = (w - int(self._jam_r_pos)) % cap
+            if avail_init < self._jam_target_fill:
+                outdata.fill(0.0)
+                return
+            self._jam_r_pos = float((w - self._jam_target_fill) % cap)
+            self._jam_r = int(self._jam_r_pos)
+            self._jam_fill_ema = target
+            self._jam_err_int = 0.0
+            self._jam_rate = 1.0
+            self._jam_primed = True
 
-        if avail < frames:
-            outdata.fill(0.0)
+        avail = (float(w) - self._jam_r_pos) % cap_f
+        # Guard against wraparound underflow when read cursor overtakes write cursor after an OS stall
+        if avail > cap_f * 0.75:
+            avail = 0.0
+
+        # Extreme OS-sleep / pause recovery: soft-decay to silence instead of hard clicking
+        if avail < 4.0:
+            fade_n = min(frames, 32)
+            l0 = float(self._jam_last_sample[0])
+            r0 = float(self._jam_last_sample[1])
+            inv = 1.0 / float(max(1, fade_n))
+            for i in range(fade_n):
+                g = 1.0 - float(i + 1) * inv
+                outdata[i, 0] = l0 * g
+                outdata[i, 1] = r0 * g
+            if fade_n < frames:
+                outdata[fade_n:, :] = 0.0
+            self._jam_last_sample[0] = 0.0
+            self._jam_last_sample[1] = 0.0
+            self._jam_primed = False
             return
 
-        first = min(frames, cap - r)
-        outdata[:first] = self._jam_ring[r:r + first]
-        rem = frames - first
-        if rem > 0:
-            outdata[first:frames] = self._jam_ring[0:rem]
-        self._jam_r = (r + frames) % cap
+        # Extreme OS-sleep overrun (> half ring buffer ~170ms): soft-recenter with 32-sample crossfade
+        recentered = False
+        prev_l = float(self._jam_last_sample[0])
+        prev_r = float(self._jam_last_sample[1])
+        if avail > cap_f * 0.5:
+            self._jam_r_pos = float((w - self._jam_target_fill) % cap)
+            avail = target
+            self._jam_fill_ema = target
+            self._jam_err_int = 0.0
+            self._jam_rate = 1.0
+            recentered = True
+
+        # Smooth PI clock-drift controller: tracks DAC vs virtual-cable crystal drift continuously
+        self._jam_fill_ema += 0.08 * (avail - self._jam_fill_ema)
+        err = self._jam_fill_ema - target
+        self._jam_err_int = max(-8000.0, min(8000.0, self._jam_err_int + err))
+
+        # Tight ±0.4% (±6.9 cents, inaudible) steady-state range; expands gracefully to ±1.5% near edges
+        min_rate = 0.985 if avail < (frames + 32) else 0.996
+        max_rate = 1.015 if avail > (target * 4.0) else 1.004
+        target_rate = 1.0 + 1.5e-5 * err + 2.0e-7 * self._jam_err_int
+        if target_rate < min_rate:
+            target_rate = min_rate
+        elif target_rate > max_rate:
+            target_rate = max_rate
+        self._jam_rate += 0.15 * (target_rate - self._jam_rate)
+
+        # Keep 2-sample safety margin for 4-point Hermite lookahead without ever outputting hard zeros
+        max_consumable = max(1.0, avail - 2.0)
+        eff_rate = self._jam_rate
+        if frames * eff_rate > max_consumable:
+            eff_rate = max(0.5, max_consumable / float(frames))
+
+        self._jam_r_pos = _read_jam_ring_hermite(
+            self._jam_ring, cap, self._jam_r_pos, eff_rate, frames, outdata
+        )
+        self._jam_r = int(self._jam_r_pos) % cap
+
+        if recentered and frames > 0:
+            fade_n = min(frames, 32)
+            inv = 1.0 / float(max(1, fade_n))
+            for i in range(fade_n):
+                a = float(i + 1) * inv
+                outdata[i, 0] = prev_l * (1.0 - a) + float(outdata[i, 0]) * a
+                outdata[i, 1] = prev_r * (1.0 - a) + float(outdata[i, 1]) * a
+
+        if frames > 0:
+            self._jam_last_sample[0] = outdata[frames - 1, 0]
+            self._jam_last_sample[1] = outdata[frames - 1, 1]
 
     # ==================== Native Hardware MIDI (python-rtmidi) ====================
 
@@ -1916,7 +2118,13 @@ class NativePianoEngine:
                             down = d2 >= 64
                             self.enqueue_sustain(down, d2)
                             if self._midi_mirror_cb:
-                                self._midi_mirror_cb({"type": "midi", "kind": "sustain", "down": down, "port": dev_name})
+                                self._midi_mirror_cb({
+                                    "type": "midi",
+                                    "kind": "sustain",
+                                    "down": down,
+                                    "value": d2,
+                                    "port": dev_name,
+                                })
                     return _on_midi
 
                 mi.set_callback(_make_cb(pname))
@@ -2126,7 +2334,13 @@ class NativePianoEngine:
             self._jam_ring.fill(0.0)
             self._jam_w = 0
             self._jam_r = 0
-            self._jam_target_fill = max(256, self._blocksize * 2)
+            self._jam_r_pos = 0.0
+            self._jam_rate = 1.0
+            self._jam_err_int = 0.0
+            self._jam_target_fill = max(384, self._blocksize * 3)
+            self._jam_fill_ema = float(self._jam_target_fill)
+            self._jam_primed = False
+            self._jam_last_sample.fill(0.0)
             self._init_reverb_buffers(self._sr)
 
             try:
@@ -2187,8 +2401,11 @@ class NativePianoEngine:
                 except Exception:
                     pass
             self._v_active.fill(0)
+            self._v_half_damped.fill(0)
             self._sustained_notes.clear()
             self._sustain_down = False
+            self._sustain_cc = 0
+            self._sustain_depth = 0.0
             self._event_q.clear()
             self._monitor_latency_ms = 0.0
             self._jam_latency_ms = 0.0

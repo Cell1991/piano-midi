@@ -16,6 +16,7 @@ Unlocks three concert-grade layers inside PiaMid's low-latency Native Pro Audio 
 
 from __future__ import annotations
 
+import collections
 import math
 import os
 import shutil
@@ -334,10 +335,73 @@ def synthesize_stereo_hall_ir(sample_rate: int, space: str = "studio_room") -> n
 
 # ==================== C++ Studio Mastering & Convolution Chain ====================
 
+@dataclass(frozen=True)
+class _MasteringState:
+    voicing: str
+    space: str
+    prof: dict[str, Any]
+    conv: Any
+    eq_board: Any
+    jam_eq_board: Any
+    stereo_width: float
+    warm_drive: float
+    warm_scale: float
+
+
+class _MasteringScratch:
+    """Pre-allocated contiguous per-block scratch buffers for zero-alloc RT mastering."""
+
+    __slots__ = (
+        "frames",
+        "dry_ch",
+        "mon_ch",
+        "jam_ch",
+        "mid",
+        "side",
+        "u",
+        "aux",
+        "excess",
+        "mask",
+        "mon_out",
+        "jam_out",
+        "xfade_mon",
+        "xfade_jam",
+        "xfade_idx",
+        "xfade_ramp",
+        "xfade_inv",
+    )
+
+    def __init__(self, frames: int) -> None:
+        self.frames = frames
+        self.dry_ch = np.zeros((2, frames), dtype=np.float32)
+        self.mon_ch = np.zeros((2, frames), dtype=np.float32)
+        self.jam_ch = np.zeros((2, frames), dtype=np.float32)
+        self.mid = np.zeros(frames, dtype=np.float32)
+        self.side = np.zeros(frames, dtype=np.float32)
+        self.u = np.zeros((2, frames), dtype=np.float32)
+        self.aux = np.zeros((2, frames), dtype=np.float32)
+        self.excess = np.zeros((2, frames), dtype=np.float32)
+        self.mask = np.zeros((2, frames), dtype=bool)
+        self.mon_out = (
+            np.zeros((frames, 2), dtype=np.float32),
+            np.zeros((frames, 2), dtype=np.float32),
+        )
+        self.jam_out = (
+            np.zeros((frames, 2), dtype=np.float32),
+            np.zeros((frames, 2), dtype=np.float32),
+        )
+        self.xfade_mon = np.zeros((frames, 2), dtype=np.float32)
+        self.xfade_jam = np.zeros((frames, 2), dtype=np.float32)
+        self.xfade_idx = np.arange(frames, dtype=np.float32)[:, None]
+        self.xfade_ramp = np.zeros((frames, 1), dtype=np.float32)
+        self.xfade_inv = np.zeros((frames, 1), dtype=np.float32)
+
+
 class StudioMasteringChain:
     """
     Real-time C++ Pedalboard Mastering & Partitioned FFT Convolution Hall chain.
-    Executes in ~168us per 128-frame stereo block @ 48kHz with zero Python GIL blocking.
+    Executes in ~168us per 128-frame stereo block @ 48kHz with zero Python GIL blocking,
+    lock-free atomic chain swaps with ~15ms crossfade, and pre-allocated RT scratch buffers.
     """
 
     def __init__(
@@ -346,17 +410,28 @@ class StudioMasteringChain:
         voicing: str = "studio_ballad",
         space: str = "studio_room",
         reverb_mix: float = 0.28,
+        default_block_size: int = 128,
     ) -> None:
-        self._sr = sample_rate
+        self._sr = int(sample_rate)
         self._voicing = voicing if voicing in VOICING_PROFILES else "studio_ballad"
         self._space = space if space in ACOUSTIC_SPACES else "studio_room"
         self._reverb_mix = max(0.0, min(0.75, float(reverb_mix)))
         self._sustain_boost = 1.0
-        self._lock = threading.Lock()
-        self._eq_board: Any = None
-        self._jam_eq_board: Any = None
-        self._conv: Any = None
+        # Non-RT lock serializes concurrent API config updates; process() is 100% lock-free!
+        self._build_lock = threading.Lock()
+        self._state: _MasteringState | None = None
+        # RT-thread-owned state for lock-free atomic swap + smooth ~15ms crossfade
+        self._rt_state: _MasteringState | None = None
+        self._xfade_prev_state: _MasteringState | None = None
+        self._xfade_total: int = max(64, int(round(self._sr * 0.015)))
+        self._xfade_remaining: int = 0
+        self._out_ping: int = 0
+        # Pre-allocated scratch pool keyed by exact block size (C-contiguous for Pedalboard C++)
+        self._scratch_by_frames: dict[int, _MasteringScratch] = {
+            int(default_block_size): _MasteringScratch(int(default_block_size))
+        }
         self._rebuild_chain()
+        self._rt_state = self._state
 
     @staticmethod
     def is_available() -> bool:
@@ -365,6 +440,15 @@ class StudioMasteringChain:
     @property
     def available(self) -> bool:
         return self.is_available()
+
+    def _get_scratch(self, frames: int) -> _MasteringScratch:
+        sc = self._scratch_by_frames.get(frames)
+        if sc is None:
+            if len(self._scratch_by_frames) >= 8:
+                self._scratch_by_frames.clear()
+            sc = _MasteringScratch(frames)
+            self._scratch_by_frames[frames] = sc
+        return sc
 
     def _make_eq_board(self, prof: dict[str, Any]) -> Any:
         effects: list[Any] = [
@@ -393,39 +477,174 @@ class StudioMasteringChain:
         return pb.Pedalboard(effects)
 
     def _rebuild_chain(self) -> None:
+        prof = VOICING_PROFILES[self._voicing]
+        warm_drive = max(0.0, min(0.35, float(prof.get("warm_drive", 0.0))))
         if pb is None:
-            self._eq_board = None
-            self._jam_eq_board = None
-            self._conv = None
+            new_state = _MasteringState(
+                voicing=self._voicing,
+                space=self._space,
+                prof=prof,
+                conv=None,
+                eq_board=None,
+                jam_eq_board=None,
+                stereo_width=float(prof["stereo_width"]),
+                warm_drive=warm_drive,
+                warm_scale=warm_drive * 0.045,
+            )
+            self._state = new_state
             return
 
-        prof = VOICING_PROFILES[self._voicing]
         ir = synthesize_stereo_hall_ir(self._sr, self._space)
-
         conv = pb.Convolution(ir, sample_rate=float(self._sr), mix=1.0)
         eq_board = self._make_eq_board(prof)
         jam_eq_board = self._make_eq_board(prof)
-        with self._lock:
-            self._conv = conv
-            self._eq_board = eq_board
-            self._jam_eq_board = jam_eq_board
+        new_state = _MasteringState(
+            voicing=self._voicing,
+            space=self._space,
+            prof=prof,
+            conv=conv,
+            eq_board=eq_board,
+            jam_eq_board=jam_eq_board,
+            stereo_width=float(prof["stereo_width"]),
+            warm_drive=warm_drive,
+            warm_scale=warm_drive * 0.045,
+        )
+        # Single atomic reference swap — RT audio thread picks up with smooth crossfade and zero lock wait
+        self._state = new_state
 
     def set_voicing(self, voicing: str) -> None:
         v = voicing if voicing in VOICING_PROFILES else "studio_ballad"
-        if v == self._voicing:
-            return
-        self._voicing = v
-        self._rebuild_chain()
+        with self._build_lock:
+            if v == self._voicing:
+                return
+            self._voicing = v
+            self._rebuild_chain()
 
     def set_space(self, space: str) -> None:
         s = space if space in ACOUSTIC_SPACES else "studio_room"
-        if s == self._space:
-            return
-        self._space = s
-        self._rebuild_chain()
+        with self._build_lock:
+            if s == self._space:
+                return
+            self._space = s
+            self._rebuild_chain()
 
     def set_reverb_mix(self, mix: float) -> None:
         self._reverb_mix = max(0.0, min(0.75, float(mix)))
+
+    @staticmethod
+    def _soft_limit_inplace(
+        buf: np.ndarray,
+        vol: float,
+        makeup: float,
+        warm_drive: float,
+        warm_scale: float,
+        sc: _MasteringScratch,
+        out_fx2: np.ndarray,
+    ) -> None:
+        """Zero-allocation C1 tanh studio soft ceiling + whisper-subtle zero-DC warmth."""
+        u = sc.u
+        aux = sc.aux
+        knee = np.float32(0.84)
+        headroom = np.float32(0.11)  # ceiling = 0.95
+        pi_f32 = np.float32(math.pi)
+
+        np.multiply(buf, np.float32(makeup), out=u)
+        if warm_drive > 1e-4:
+            # Matches Web Audio createWarmStudioClipCurve: whisper-subtle zero-DC warmth below knee
+            np.clip(u, np.float32(-1.0), np.float32(1.0), out=aux)
+            aux *= pi_f32
+            np.sin(aux, out=aux)
+            aux *= np.float32(warm_scale)
+            u += aux
+
+        np.abs(u, out=aux)
+        np.greater(aux, knee, out=sc.mask)
+        if sc.mask.any():
+            np.subtract(aux, knee, out=sc.excess)
+            np.maximum(sc.excess, np.float32(0.0), out=sc.excess)
+            sc.excess /= headroom
+            np.tanh(sc.excess, out=sc.excess)
+            sc.excess *= headroom
+            sc.excess += knee
+            np.copysign(sc.excess, u, out=sc.excess)
+            np.copyto(u, sc.excess, where=sc.mask)
+
+        u *= np.float32(vol)
+        out_fx2[:, 0] = u[0]
+        out_fx2[:, 1] = u[1]
+
+    def _render_state_into(
+        self,
+        state: _MasteringState,
+        sc: _MasteringScratch,
+        frames: int,
+        wet_gain: float,
+        monitor_vol: float,
+        jam_vol: float,
+        jam_include_reverb: bool,
+        apply_voicing_eq: bool,
+        makeup: float,
+        out_mon: np.ndarray,
+        out_jam: np.ndarray,
+    ) -> None:
+        sr_f = float(self._sr)
+        conv = state.conv
+        eq_board = state.eq_board
+        jam_eq_board = state.jam_eq_board
+
+        np.multiply(sc.dry_ch, np.float32(0.94), out=sc.mon_ch)
+        if not jam_include_reverb:
+            np.copyto(sc.jam_ch, sc.mon_ch)
+
+        if conv is not None and wet_gain > 0.001:
+            wet_ch = conv(sc.dry_ch, sr_f, buffer_size=frames, reset=False)
+            np.multiply(wet_ch, np.float32(wet_gain), out=sc.aux)
+            sc.mon_ch += sc.aux
+
+        if jam_include_reverb:
+            np.copyto(sc.jam_ch, sc.mon_ch)
+
+        # Mid/Side stereo soundboard width (in-place on both Monitor and dry/wet Jam Send)
+        width = state.stereo_width
+        if apply_voicing_eq and abs(width - 1.0) > 0.01:
+            half_w = np.float32(0.5 * width)
+            np.add(sc.mon_ch[0], sc.mon_ch[1], out=sc.mid)
+            sc.mid *= np.float32(0.5)
+            np.subtract(sc.mon_ch[0], sc.mon_ch[1], out=sc.side)
+            sc.side *= half_w
+            np.add(sc.mid, sc.side, out=sc.mon_ch[0])
+            np.subtract(sc.mid, sc.side, out=sc.mon_ch[1])
+            if jam_include_reverb:
+                np.copyto(sc.jam_ch, sc.mon_ch)
+            else:
+                np.add(sc.jam_ch[0], sc.jam_ch[1], out=sc.mid)
+                sc.mid *= np.float32(0.5)
+                np.subtract(sc.jam_ch[0], sc.jam_ch[1], out=sc.side)
+                sc.side *= half_w
+                np.add(sc.mid, sc.side, out=sc.jam_ch[0])
+                np.subtract(sc.mid, sc.side, out=sc.jam_ch[1])
+
+        # C++ 5-band Voicing EQ (keeps dry Jam Send un-reverbed when jam_include_reverb=False)
+        if apply_voicing_eq and eq_board is not None:
+            mon_src = eq_board(sc.mon_ch, sr_f, buffer_size=frames, reset=False)
+            if jam_include_reverb:
+                jam_src = mon_src
+            elif jam_eq_board is not None:
+                jam_src = jam_eq_board(sc.jam_ch, sr_f, buffer_size=frames, reset=False)
+            else:
+                jam_src = sc.jam_ch
+        else:
+            mon_src = sc.mon_ch
+            jam_src = sc.jam_ch
+
+        warm_drive = state.warm_drive if apply_voicing_eq else 0.0
+        warm_scale = state.warm_scale if apply_voicing_eq else 0.0
+
+        self._soft_limit_inplace(mon_src, monitor_vol, makeup, warm_drive, warm_scale, sc, out_mon)
+        if jam_vol > 0.0001:
+            self._soft_limit_inplace(jam_src, jam_vol, makeup, warm_drive, warm_scale, sc, out_jam)
+        else:
+            out_jam.fill(0.0)
 
     def process(
         self,
@@ -436,107 +655,126 @@ class StudioMasteringChain:
         jam_include_reverb: bool,
         apply_voicing_eq: bool = True,
         makeup: float = 1.62,
+        sustain_depth: float | None = None,
     ) -> tuple[np.ndarray, np.ndarray, float]:
         """
-        Processes dry stereo `(frames, 2)` float32 audio through:
+        Lock-free, zero-allocation real-time mastering pass:
           1. C++ Partitioned FFT Stereo Convolution Hall (wet signal)
           2. Mid/Side Stereo Soundboard Widening
           3. C++ 5-Band Voicing EQ (studio_ballad / concert_hall / intimate_felt / bright_stage)
-          4. Zero-lookahead C1 tanh studio soft-ceiling (< ±0.95, 0.00% clipping)
+          4. Zero-lookahead warm sheen + C1 tanh studio soft-ceiling (< ±0.95, 0.00% clipping)
+          5. Smooth ~15ms crossfade on live voicing/space/IR swaps
         Returns `(monitor_f32[frames,2], jam_f32[frames,2], peak_abs)`.
         """
-        prof = VOICING_PROFILES[self._voicing]
-        # Transpose to (2, frames) contiguous float32 for Pedalboard C++
-        dry_ch = np.ascontiguousarray(dry_stereo.T, dtype=np.float32)
-        frames = dry_ch.shape[1]
+        frames = int(dry_stereo.shape[0])
+        sc = self._get_scratch(frames)
+        slot = self._out_ping
+        self._out_ping ^= 1
+        mon_out = sc.mon_out[slot]
+        jam_out = sc.jam_out[slot]
+        if frames == 0:
+            return mon_out, jam_out, 0.0
 
-        symp = 1.16 if sustain_down else 1.0
+        # Copy dry (frames, 2) into pre-allocated C-contiguous (2, frames) scratch buffer
+        sc.dry_ch[0] = dry_stereo[:, 0]
+        sc.dry_ch[1] = dry_stereo[:, 1]
+
+        # Lock-free atomic state check & crossfade arming on voicing/space/IR swap
+        target_state = self._state
+        if self._rt_state is None:
+            self._rt_state = target_state
+        elif target_state is not None and target_state is not self._rt_state:
+            self._xfade_prev_state = self._rt_state
+            self._rt_state = target_state
+            self._xfade_remaining = self._xfade_total
+
+        state = self._rt_state
+        if state is None:
+            mon_out.fill(0.0)
+            jam_out.fill(0.0)
+            return mon_out, jam_out, 0.0
+
+        depth = (
+            max(0.0, min(1.0, float(sustain_depth)))
+            if sustain_depth is not None
+            else (1.0 if sustain_down else 0.0)
+        )
+        symp = 1.0 + 0.16 * depth
         wet_gain = min(0.88, self._reverb_mix * 1.12 * symp)
 
-        with self._lock:
-            conv = self._conv
-            eq_board = self._eq_board
-            jam_eq_board = self._jam_eq_board
-
-        if conv is not None and wet_gain > 0.001:
-            wet_ch = conv(dry_ch, float(self._sr), buffer_size=frames, reset=False)
-            mon_ch = dry_ch * np.float32(0.94) + wet_ch * np.float32(wet_gain)
-            jam_ch = mon_ch.copy() if jam_include_reverb else (dry_ch * np.float32(0.94))
-        else:
-            mon_ch = dry_ch * np.float32(0.94)
-            jam_ch = mon_ch.copy()
-
-        # Mid/Side stereo soundboard width (applied to both Monitor and dry/wet Jam Send)
-        width = float(prof["stereo_width"])
-        if apply_voicing_eq and abs(width - 1.0) > 0.01:
-            mid = 0.5 * (mon_ch[0] + mon_ch[1])
-            side = 0.5 * (mon_ch[0] - mon_ch[1]) * np.float32(width)
-            mon_ch[0] = mid + side
-            mon_ch[1] = mid - side
-            if jam_include_reverb:
-                jam_ch = mon_ch.copy()
-            else:
-                j_mid = 0.5 * (jam_ch[0] + jam_ch[1])
-                j_side = 0.5 * (jam_ch[0] - jam_ch[1]) * np.float32(width)
-                jam_ch[0] = j_mid + j_side
-                jam_ch[1] = j_mid - j_side
-
-        # C++ 5-band Voicing EQ (keeps dry Jam Send un-reverbed when jam_include_reverb=False)
-        if apply_voicing_eq and eq_board is not None:
-            mon_ch = eq_board(mon_ch, float(self._sr), buffer_size=frames, reset=False)
-            if jam_include_reverb:
-                jam_ch = mon_ch
-            elif jam_eq_board is not None:
-                jam_ch = jam_eq_board(jam_ch, float(self._sr), buffer_size=frames, reset=False)
-
-        # Zero-lookahead warm harmonic sheen + C1 tanh studio soft ceiling (0.00% hard clipping up to +12 dBFS)
-        knee = np.float32(0.84)
-        headroom = np.float32(0.11)  # ceiling = 0.95
-        warm_drive = (
-            max(0.0, min(0.35, float(prof.get("warm_drive", 0.0))))
-            if apply_voicing_eq
-            else 0.0
+        self._render_state_into(
+            state, sc, frames, wet_gain, monitor_vol, jam_vol,
+            jam_include_reverb, apply_voicing_eq, makeup,
+            mon_out, jam_out,
         )
-        warm_scale = np.float32(warm_drive * 0.045)
-        pi_f32 = np.float32(math.pi)
 
-        def _soft_limit(buf: np.ndarray, vol: float) -> np.ndarray:
-            u = buf * np.float32(makeup)
-            if warm_drive > 1e-4:
-                # Matches Web Audio createWarmStudioClipCurve: whisper-subtle zero-DC warmth below knee
-                u = u + warm_scale * np.sin(np.clip(u, np.float32(-1.0), np.float32(1.0)) * pi_f32)
-            au = np.abs(u)
-            over = au > knee
-            if np.any(over):
-                u = np.where(
-                    over,
-                    np.sign(u) * (knee + headroom * np.tanh((au - knee) / headroom)),
-                    u,
-                )
-            return np.ascontiguousarray((u * np.float32(vol)).T, dtype=np.float32)
+        # Short ~15ms equal-linear crossfade from previous voicing/space chain (zero clicks!)
+        prev_state = self._xfade_prev_state
+        if self._xfade_remaining > 0 and prev_state is not None:
+            self._render_state_into(
+                prev_state, sc, frames, wet_gain, monitor_vol, jam_vol,
+                jam_include_reverb, apply_voicing_eq, makeup,
+                sc.xfade_mon, sc.xfade_jam,
+            )
+            done = self._xfade_total - self._xfade_remaining
+            np.add(sc.xfade_idx, np.float32(done), out=sc.xfade_ramp)
+            sc.xfade_ramp *= np.float32(1.0 / float(self._xfade_total))
+            np.clip(sc.xfade_ramp, np.float32(0.0), np.float32(1.0), out=sc.xfade_ramp)
+            np.subtract(np.float32(1.0), sc.xfade_ramp, out=sc.xfade_inv)
 
-        mon_out = _soft_limit(mon_ch, monitor_vol)
-        jam_out = _soft_limit(jam_ch, jam_vol) if jam_vol > 0.0001 else np.zeros_like(mon_out)
-        peak = float(np.max(np.abs(mon_out))) if mon_out.size > 0 else 0.0
+            mon_out *= sc.xfade_ramp
+            sc.xfade_mon *= sc.xfade_inv
+            mon_out += sc.xfade_mon
+
+            if jam_vol > 0.0001:
+                jam_out *= sc.xfade_ramp
+                sc.xfade_jam *= sc.xfade_inv
+                jam_out += sc.xfade_jam
+
+            self._xfade_remaining -= frames
+            if self._xfade_remaining <= 0:
+                self._xfade_remaining = 0
+                self._xfade_prev_state = None
+
+        peak = max(-float(mon_out.min()), float(mon_out.max()))
         return mon_out, jam_out, peak
 
 
 # ==================== Level 2: Native C++ libsfizz (SFZ v2 24-Bit) ====================
 
+@dataclass(frozen=True)
+class _SfizzState:
+    synth: Any
+    sfz_path: str
+    name: str
+    regions: int
+    vel_curve_mode: str
+    initial_block_size: int
+
+
 class SfizzPianoBackend:
     """
     Real-time native C++ `libsfizz` SFZ v2 engine (256 voices, 24-bit/48kHz FLAC/WAV).
-    Drains MIDI events sample-accurately and renders directly inside PortAudio callback.
+    Drains MIDI events sample-accurately and renders directly inside PortAudio callback
+    with lock-free atomic instrument swaps and pre-allocated scratch output buffers.
     """
 
     def __init__(self, sample_rate: int = 48000, block_size: int = 128) -> None:
         self._sr = int(sample_rate)
         self._block_size = int(block_size)
-        self._synth: Any = None
-        self._sfz_path: str | None = None
-        self._name: str = ""
-        self._regions: int = 0
-        self._lock = threading.Lock()
+        self._load_lock = threading.Lock()
+        self._state: _SfizzState | None = None
+        # RT-thread-owned state (ping-pong double buffer prevents clobbering prior block ref)
+        self._rt_state: _SfizzState | None = None
+        self._rt_block_size: int = int(block_size)
+        self._out_ping: int = 0
+        self._out_by_frames: dict[int, tuple[np.ndarray, np.ndarray]] = {
+            int(block_size): (
+                np.zeros((int(block_size), 2), dtype=np.float32),
+                np.zeros((int(block_size), 2), dtype=np.float32),
+            )
+        }
+        self._fade_in_ramp = np.linspace(0.0, 1.0, 64, dtype=np.float32)[:, None]
 
     @staticmethod
     def is_available() -> bool:
@@ -544,19 +782,36 @@ class SfizzPianoBackend:
 
     @property
     def loaded(self) -> bool:
-        return self._synth is not None and self._sfz_path is not None
+        return self._state is not None
 
     @property
     def name(self) -> str:
-        return self._name
+        st = self._state
+        return st.name if st is not None else ""
 
     @property
     def sfz_path(self) -> str | None:
-        return self._sfz_path
+        st = self._state
+        return st.sfz_path if st is not None else None
 
     @property
     def regions(self) -> int:
-        return self._regions
+        st = self._state
+        return st.regions if st is not None else 0
+
+    def _get_out_buf(self, frames: int) -> np.ndarray:
+        pair = self._out_by_frames.get(frames)
+        if pair is None:
+            if len(self._out_by_frames) >= 8:
+                self._out_by_frames.clear()
+            pair = (
+                np.zeros((frames, 2), dtype=np.float32),
+                np.zeros((frames, 2), dtype=np.float32),
+            )
+            self._out_by_frames[frames] = pair
+        slot = self._out_ping
+        self._out_ping ^= 1
+        return pair[slot]
 
     def load(self, sfz_path: str | Path, block_size: int | None = None) -> dict[str, Any]:
         if _sfizz is None:
@@ -565,49 +820,54 @@ class SfizzPianoBackend:
         if not path.is_file():
             raise FileNotFoundError(f"SFZ file not found: {path}")
 
-        bs = int(block_size or self._block_size)
-        synth = _sfizz.Synth(self._sr, bs)
-        synth.disable_freewheeling()
-        synth.set_num_voices(256)
-        try:
-            # Highest sinc resampling quality (2 = playback mode, 10 = max quality)
-            synth.set_sample_quality(2, 10)
-        except Exception:
-            pass
+        with self._load_lock:
+            bs = int(block_size or self._block_size)
+            synth = _sfizz.Synth(self._sr, bs)
+            synth.disable_freewheeling()
+            synth.set_num_voices(256)
+            try:
+                # Highest sinc resampling quality (2 = playback mode, 10 = max quality)
+                synth.set_sample_quality(2, 10)
+            except Exception:
+                pass
 
-        ok = synth.load_sfz_file(str(path))
-        regions = int(synth.get_num_regions())
-        if not ok or regions <= 0:
-            raise RuntimeError(f"Failed to load SFZ instrument (0 regions): {path.name}")
+            ok = synth.load_sfz_file(str(path))
+            regions = int(synth.get_num_regions())
+            if not ok or regions <= 0:
+                raise RuntimeError(f"Failed to load SFZ instrument (0 regions): {path.name}")
 
-        # Calibrate SFZ velocity tracking (CC 99 $VELTRACK) so soft notes stay warm & audible
-        # instead of dropping -30..-44 dB into silence:
-        #  - Salamander V3 already embeds ~18 dB natural dynamic spread across its 16 FLAC layers;
-        #    CC99=6 removes artificial double-attenuation while keeping all 16 timbral layers alive!
-        #  - Splendid normalizes its 4 layers equally; CC99=88 gives a musical ~16-18 dB concert range
-        #    instead of the default CC99=127 (-44 dB cliff).
-        low_name = path.stem.lower()
-        if "salamander" in low_name:
-            synth.cc(0, 99, 6)
-            vel_curve_mode = "salamander"
-        elif "splendid" in low_name:
-            synth.cc(0, 99, 88)
-            vel_curve_mode = "splendid"
-        else:
-            vel_curve_mode = "standard"
+            # Calibrate SFZ velocity tracking (CC 99 $VELTRACK) so soft notes stay warm & audible
+            # instead of dropping -30..-44 dB into silence:
+            #  - Salamander V3 already embeds ~18 dB natural dynamic spread across its 16 FLAC layers;
+            #    CC99=6 removes artificial double-attenuation while keeping all 16 timbral layers alive!
+            #  - Splendid normalizes its 4 layers equally; CC99=88 gives a musical ~16-18 dB concert range
+            #    instead of the default CC99=127 (-44 dB cliff).
+            low_name = path.stem.lower()
+            if "salamander" in low_name:
+                synth.cc(0, 99, 6)
+                vel_curve_mode = "salamander"
+            elif "splendid" in low_name:
+                synth.cc(0, 99, 88)
+                vel_curve_mode = "splendid"
+            else:
+                vel_curve_mode = "standard"
 
-        with self._lock:
-            self._synth = synth
+            new_state = _SfizzState(
+                synth=synth,
+                sfz_path=str(path),
+                name=path.stem,
+                regions=regions,
+                vel_curve_mode=vel_curve_mode,
+                initial_block_size=bs,
+            )
             self._block_size = bs
-            self._sfz_path = str(path)
-            self._name = path.stem
-            self._regions = regions
-            self._vel_curve_mode = vel_curve_mode
+            # Atomic reference swap — RT render_block() never blocks on load_lock!
+            self._state = new_state
 
         return {
-            "name": self._name,
-            "path": self._sfz_path,
-            "regions": regions,
+            "name": new_state.name,
+            "path": new_state.sfz_path,
+            "regions": new_state.regions,
             "voices": 256,
         }
 
@@ -615,47 +875,55 @@ class SfizzPianoBackend:
         self, events: list[tuple[int, int, int]], frames: int
     ) -> tuple[np.ndarray, int]:
         """
-        Processes queued MIDI events `(kind, a, b)` and renders `(frames, 2)` float32 audio.
+        Lock-free, zero-allocation RT block renderer for queued MIDI events `(kind, a, b)`.
         kind: 1=note_on(note, vel), 0=note_off(note, 0), 2=sustain(down, val), 3=panic
         """
-        with self._lock:
-            synth = self._synth
-            if synth is None:
-                return np.zeros((frames, 2), dtype=np.float32), 0
+        out = self._get_out_buf(frames)
+        state = self._state
+        if state is None:
+            out.fill(0.0)
+            return out, 0
 
-            if frames != self._block_size:
-                synth.set_block_size(frames)
-                self._block_size = frames
+        swapped = state is not self._rt_state
+        if swapped:
+            self._rt_state = state
+            self._rt_block_size = state.initial_block_size
 
-            vel_mode = getattr(self, "_vel_curve_mode", "standard")
-            for kind, a, b in events:
-                if kind == 1:
-                    raw_v = max(1, min(127, int(b)))
-                    # Gentle pianistic touch floor: prevents ultra-low velocities (<30) from
-                    # vanishing into inaudible -35 dB whisper while preserving full 16-layer timbre!
-                    if vel_mode == "salamander":
-                        v_eff = int(round(20.0 + 107.0 * ((raw_v / 127.0) ** 0.86)))
-                    elif vel_mode == "splendid":
-                        v_eff = int(round(18.0 + 109.0 * ((raw_v / 127.0) ** 0.90)))
-                    else:
-                        v_eff = raw_v
-                    synth.note_on(0, int(a), max(1, min(127, v_eff)))
-                elif kind == 0:
-                    synth.note_off(0, int(a), 0)
-                elif kind == 2:
-                    val = int(b) if b > 0 else (127 if a != 0 else 0)
-                    synth.cc(0, 64, max(0, min(127, val)))
-                elif kind == 3:
-                    synth.cc(0, 64, 0)
-                    synth.all_sound_off()
+        synth = state.synth
+        if frames != self._rt_block_size:
+            synth.set_block_size(frames)
+            self._rt_block_size = frames
 
-            left, right = synth.render_block()
-            active = int(synth.get_num_active_voices())
+        vel_mode = state.vel_curve_mode
+        for kind, a, b in events:
+            if kind == 1:
+                raw_v = max(1, min(127, int(b)))
+                # Gentle pianistic touch floor: prevents ultra-low velocities (<30) from
+                # vanishing into inaudible -35 dB whisper while preserving full 16-layer timbre!
+                if vel_mode == "salamander":
+                    v_eff = int(round(20.0 + 107.0 * ((raw_v / 127.0) ** 0.86)))
+                elif vel_mode == "splendid":
+                    v_eff = int(round(18.0 + 109.0 * ((raw_v / 127.0) ** 0.90)))
+                else:
+                    v_eff = raw_v
+                synth.note_on(0, int(a), max(1, min(127, v_eff)))
+            elif kind == 0:
+                synth.note_off(0, int(a), 0)
+            elif kind == 2:
+                val = int(b) if b > 0 else (127 if a != 0 else 0)
+                synth.cc(0, 64, max(0, min(127, val)))
+            elif kind == 3:
+                synth.cc(0, 64, 0)
+                synth.all_sound_off()
 
-        stereo = np.empty((frames, 2), dtype=np.float32)
-        stereo[:, 0] = left[:frames]
-        stereo[:, 1] = right[:frames]
-        return stereo, active
+        left, right = synth.render_block()
+        active = int(synth.get_num_active_voices())
+
+        out[:, 0] = left[:frames]
+        out[:, 1] = right[:frames]
+        if swapped and frames >= 64:
+            out[:64] *= self._fade_in_ramp
+        return out, active
 
 
 # ==================== Level 3: Native C++ JUCE VST3 Instrument Host ====================
@@ -716,20 +984,40 @@ def scan_installed_vst3_plugins(extra_dirs: list[str] | None = None) -> list[dic
     return found
 
 
+@dataclass(frozen=True)
+class _Vst3State:
+    plugin: Any
+    path: str
+    name: str
+
+
 class Vst3PianoBackend:
     """
     Real-time VST3 Instrument Host via Spotify Pedalboard (C++ JUCE).
     Streams live MIDI events into Pianoteq 8, Keyscape, NI Kontakt/Noire, Spitfire LABS,
-    Soundpaint, Garritan CFX, or any 64-bit VST3 instrument with `reset=False`.
+    Soundpaint, Garritan CFX, or any 64-bit VST3 instrument with `reset=False`,
+    lock-free atomic plugin swaps, lock-free parameter updates, and pre-allocated RT buffers.
     """
 
-    def __init__(self, sample_rate: int = 48000) -> None:
+    def __init__(self, sample_rate: int = 48000, default_block_size: int = 128) -> None:
         self._sr = float(sample_rate)
-        self._plugin: Any = None
-        self._path: str | None = None
-        self._name: str = ""
-        self._lock = threading.Lock()
+        self._load_lock = threading.Lock()
+        self._state: _Vst3State | None = None
+        self._cached_params: list[dict[str, Any]] = []
+        self._param_names: set[str] = set()
+        self._pending_params: collections.deque[tuple[str, float]] = collections.deque(maxlen=256)
+        # RT-thread-owned state (ping-pong double buffer prevents clobbering prior block ref)
+        self._rt_state: _Vst3State | None = None
         self._active_notes: set[int] = set()
+        self._midi_msgs: list[tuple[bytes, float]] = []
+        self._out_ping: int = 0
+        self._out_by_frames: dict[int, tuple[np.ndarray, np.ndarray]] = {
+            int(default_block_size): (
+                np.zeros((int(default_block_size), 2), dtype=np.float32),
+                np.zeros((int(default_block_size), 2), dtype=np.float32),
+            )
+        }
+        self._fade_in_ramp = np.linspace(0.0, 1.0, 64, dtype=np.float32)[:, None]
 
     @staticmethod
     def is_available() -> bool:
@@ -737,15 +1025,48 @@ class Vst3PianoBackend:
 
     @property
     def loaded(self) -> bool:
-        return self._plugin is not None
+        return self._state is not None
 
     @property
     def name(self) -> str:
-        return self._name
+        st = self._state
+        return st.name if st is not None else ""
 
     @property
     def path(self) -> str | None:
-        return self._path
+        st = self._state
+        return st.path if st is not None else None
+
+    def _get_out_buf(self, frames: int) -> np.ndarray:
+        pair = self._out_by_frames.get(frames)
+        if pair is None:
+            if len(self._out_by_frames) >= 8:
+                self._out_by_frames.clear()
+            pair = (
+                np.zeros((frames, 2), dtype=np.float32),
+                np.zeros((frames, 2), dtype=np.float32),
+            )
+            self._out_by_frames[frames] = pair
+        slot = self._out_ping
+        self._out_ping ^= 1
+        return pair[slot]
+
+    @staticmethod
+    def _snapshot_parameters(plugin: Any) -> tuple[list[dict[str, Any]], set[str]]:
+        params: list[dict[str, Any]] = []
+        names: set[str] = set()
+        try:
+            for pname, pobj in plugin.parameters.items():
+                key = str(pname)
+                names.add(key)
+                params.append({
+                    "name": key,
+                    "value": getattr(pobj, "raw_value", None),
+                    "display": str(getattr(pobj, "string_value", "")),
+                })
+        except Exception:
+            pass
+        return params, names
 
     def load(self, vst3_path: str | Path) -> dict[str, Any]:
         if not self.is_available():
@@ -754,115 +1075,135 @@ class Vst3PianoBackend:
         if not path.exists():
             raise FileNotFoundError(f"VST3 plugin not found: {path}")
 
-        plugin = pb.load_plugin(str(path))
-        if not getattr(plugin, "is_instrument", False):
-            raise RuntimeError(
-                f"'{path.stem}' is an audio effect, not a VST3 instrument synthesizer."
-            )
+        with self._load_lock:
+            plugin = pb.load_plugin(str(path))
+            if not getattr(plugin, "is_instrument", False):
+                raise RuntimeError(
+                    f"'{path.stem}' is an audio effect, not a VST3 instrument synthesizer."
+                )
 
-        # Warm up 1 silent block so JIT/buffer allocation happens off the real-time thread
-        try:
-            _ = plugin(
-                [],
-                sample_rate=self._sr,
-                duration=128.0 / self._sr,
-                buffer_size=128,
-                num_channels=2,
-                reset=True,
-            )
-        except Exception:
-            pass
+            # Warm up 1 silent block so JIT/buffer allocation happens off the real-time thread
+            try:
+                _ = plugin(
+                    [],
+                    sample_rate=self._sr,
+                    duration=128.0 / self._sr,
+                    buffer_size=128,
+                    num_channels=2,
+                    reset=True,
+                )
+            except Exception:
+                pass
 
-        with self._lock:
-            self._plugin = plugin
-            self._path = str(path.resolve())
-            self._name = getattr(plugin, "name", None) or path.stem
-            self._active_notes.clear()
+            params, param_names = self._snapshot_parameters(plugin)
+            new_state = _Vst3State(
+                plugin=plugin,
+                path=str(path.resolve()),
+                name=getattr(plugin, "name", None) or path.stem,
+            )
+            self._pending_params.clear()
+            self._cached_params = params
+            self._param_names = param_names
+            # Atomic reference swap — RT render_block() never contends on a lock!
+            self._state = new_state
 
         return {
-            "name": self._name,
-            "path": self._path,
+            "name": new_state.name,
+            "path": new_state.path,
             "parameters": self.list_parameters()[:32],
         }
 
     def list_parameters(self) -> list[dict[str, Any]]:
-        with self._lock:
-            plugin = self._plugin
-            if plugin is None:
-                return []
-            params: list[dict[str, Any]] = []
-            try:
-                for pname, pobj in plugin.parameters.items():
-                    params.append({
-                        "name": str(pname),
-                        "value": getattr(pobj, "raw_value", None),
-                        "display": str(getattr(pobj, "string_value", "")),
-                    })
-            except Exception:
-                pass
-            return params
+        # Lock-free read of cached snapshot so HTTP status polls never stall RT audio!
+        if self._state is None:
+            return []
+        return [dict(p) for p in self._cached_params]
 
     def set_parameter(self, param_name: str, value: float) -> bool:
-        with self._lock:
-            plugin = self._plugin
-            if plugin is None:
-                return False
-            try:
-                if param_name in plugin.parameters:
-                    plugin.parameters[param_name].raw_value = float(value)
-                    return True
-            except Exception:
-                return False
-        return False
+        if self._state is None or param_name not in self._param_names:
+            return False
+        val = float(value)
+        self._pending_params.append((param_name, val))
+        for p in self._cached_params:
+            if p["name"] == param_name:
+                p["value"] = val
+                break
+        return True
 
     def render_block(
         self, events: list[tuple[int, int, int]], frames: int
     ) -> tuple[np.ndarray, int]:
-        with self._lock:
-            plugin = self._plugin
-            if plugin is None:
-                return np.zeros((frames, 2), dtype=np.float32), 0
+        out = self._get_out_buf(frames)
+        state = self._state
+        if state is None:
+            out.fill(0.0)
+            return out, 0
 
-            midi_msgs: list[tuple[bytes, float]] = []
-            for kind, a, b in events:
-                if kind == 1:
-                    note = max(0, min(127, int(a)))
-                    vel = max(1, min(127, int(b)))
-                    midi_msgs.append((bytes([0x90, note, vel]), 0.0))
-                    self._active_notes.add(note)
-                elif kind == 0:
-                    note = max(0, min(127, int(a)))
-                    midi_msgs.append((bytes([0x80, note, 0]), 0.0))
-                    self._active_notes.discard(note)
-                elif kind == 2:
-                    val = int(b) if b > 0 else (127 if a != 0 else 0)
-                    midi_msgs.append((bytes([0xB0, 64, max(0, min(127, val))]), 0.0))
-                elif kind == 3:
-                    midi_msgs.append((bytes([0xB0, 64, 0]), 0.0))
-                    midi_msgs.append((bytes([0xB0, 123, 0]), 0.0))
-                    self._active_notes.clear()
+        swapped = state is not self._rt_state
+        if swapped:
+            self._rt_state = state
+            self._active_notes.clear()
 
-            audio = plugin(
-                midi_msgs,
-                sample_rate=self._sr,
-                duration=float(frames) / self._sr,
-                buffer_size=frames,
-                num_channels=2,
-                reset=False,
-            )
-            active = len(self._active_notes)
+        plugin = state.plugin
 
-        # Pedalboard returns (channels, samples) float32 -> transpose to (frames, 2)
+        # Drain lock-free parameter updates on the audio thread
+        while self._pending_params:
+            try:
+                pname, pval = self._pending_params.popleft()
+            except IndexError:
+                break
+            try:
+                plugin.parameters[pname].raw_value = pval
+            except Exception:
+                pass
+
+        midi_msgs = self._midi_msgs
+        midi_msgs.clear()
+        for kind, a, b in events:
+            if kind == 1:
+                note = max(0, min(127, int(a)))
+                vel = max(1, min(127, int(b)))
+                midi_msgs.append((bytes((0x90, note, vel)), 0.0))
+                self._active_notes.add(note)
+            elif kind == 0:
+                note = max(0, min(127, int(a)))
+                midi_msgs.append((bytes((0x80, note, 0)), 0.0))
+                self._active_notes.discard(note)
+            elif kind == 2:
+                val = int(b) if b > 0 else (127 if a != 0 else 0)
+                midi_msgs.append((bytes((0xB0, 64, max(0, min(127, val)))), 0.0))
+            elif kind == 3:
+                midi_msgs.append((bytes((0xB0, 64, 0)), 0.0))
+                midi_msgs.append((bytes((0xB0, 123, 0)), 0.0))
+                self._active_notes.clear()
+
+        audio = plugin(
+            midi_msgs,
+            sample_rate=self._sr,
+            duration=float(frames) / self._sr,
+            buffer_size=frames,
+            num_channels=2,
+            reset=False,
+        )
+        active = len(self._active_notes)
+
+        # Copy Pedalboard (channels, samples) directly into pre-allocated (frames, 2) scratch buffer
         if audio.ndim == 1:
-            stereo = np.stack([audio[:frames], audio[:frames]], axis=-1)
+            n = min(frames, audio.shape[0])
+            out[:n, 0] = audio[:n]
+            out[:n, 1] = audio[:n]
         elif audio.shape[0] == 1:
-            stereo = np.stack([audio[0, :frames], audio[0, :frames]], axis=-1)
+            n = min(frames, audio.shape[1])
+            out[:n, 0] = audio[0, :n]
+            out[:n, 1] = audio[0, :n]
         else:
-            stereo = audio[:2, :frames].T
-
-        out = np.zeros((frames, 2), dtype=np.float32)
-        n = min(frames, stereo.shape[0])
-        out[:n] = stereo[:n]
+            n = min(frames, audio.shape[1])
+            out[:n, 0] = audio[0, :n]
+            out[:n, 1] = audio[1, :n]
+        if n < frames:
+            out[n:, :] = 0.0
+        if swapped and frames >= 64:
+            out[:64] *= self._fade_in_ramp
         return out, active
 
 

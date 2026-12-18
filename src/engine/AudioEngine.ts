@@ -37,6 +37,7 @@ interface ActiveVoice {
   gain: GainNode;
   cleanup: () => void;
   released: boolean;
+  halfDamped?: boolean;
   releasedAt?: number;
   releasedByPedalUp?: boolean;
   releaseTimer?: ReturnType<typeof setTimeout>;
@@ -455,6 +456,8 @@ export class AudioEngine {
   private fadingOutEnergy = 0;
   private sustainedNotes = new Set<number>();
   private sustainPedal = false;
+  private sustainDepth = 0;
+  private lastAppliedHalfDamperDepth = -1;
   private reverbMix = 0.28;
   private lastDamperHarmonicAt = -1;
   private lastPedalSoundAt = -1;
@@ -472,8 +475,8 @@ export class AudioEngine {
   private updateWetGain(atTime?: number): void {
     if (!this.wetGain || !this.ctx) return;
     const now = atTime ?? this.ctx.currentTime;
-    // Open-string hall bloom: subtle +18% spatial lift when damper pedal lifts all 88 strings
-    const sympatheticScale = this.sustainPedal ? 1.18 : 1.0;
+    // Open-string hall bloom: smooth continuous spatial lift (+0%..+18%) proportional to damper pedal depth
+    const sympatheticScale = 1.0 + 0.18 * this.sustainDepth;
     const targetWet = Math.min(0.88, this.reverbMix * 1.15 * sympatheticScale);
     this.wetGain.gain.setTargetAtTime(targetWet, Math.max(this.ctx.currentTime, now), 0.04);
   }
@@ -481,15 +484,11 @@ export class AudioEngine {
   private updateSympatheticBusGain(atTime?: number): void {
     if (!this.sympatheticMasterGain || !this.ctx) return;
     const now = Math.max(this.ctx.currentTime, atTime ?? this.ctx.currentTime);
-    // When sustain pedal lifts all dampers, open full sympathetic resonance; when released, damp smoothly
-    const target = this.sustainPedal
-      ? this.sympatheticResonance * 1.15
-      : this.sympatheticResonance * 0.42;
-    this.sympatheticMasterGain.gain.setTargetAtTime(
-      Math.max(0.0001, target),
-      now,
-      this.sustainPedal ? 0.03 : 0.14
-    );
+    // Smoothly scale sympathetic resonance from damped (0.42x) to full open-string bloom (1.15x) by pedal depth
+    const depth = this.sustainDepth;
+    const target = this.sympatheticResonance * (0.42 + 0.73 * depth);
+    const tau = 0.03 + 0.11 * (1 - depth);
+    this.sympatheticMasterGain.gain.setTargetAtTime(Math.max(0.0001, target), now, tau);
   }
 
   private getOrCreateHallIR(ctx: AudioContext, space: AcousticSpace): AudioBuffer {
@@ -1144,9 +1143,11 @@ export class AudioEngine {
     for (const [m, v] of this.activeVoices.entries()) {
       if (!v.released) openMidis.push(m);
     }
-    if (!this.sustainPedal && openMidis.length === 0) return;
+    const pedalEngaged = this.sustainDepth > 0.18;
+    if (!pedalEngaged && openMidis.length === 0) return;
 
-    const targets = computeSympatheticHarmonics(note, openMidis, this.sustainPedal, velocity);
+    const targets = computeSympatheticHarmonics(note, openMidis, pedalEngaged, velocity);
+    const depthScale = pedalEngaged ? 0.35 + 0.65 * this.sustainDepth : 1.0;
     for (const t of targets) {
       if (this.activeSympatheticCount >= 24) break;
       try {
@@ -1157,7 +1158,7 @@ export class AudioEngine {
         osc.frequency.setValueAtTime(t.freqHz, startAt);
         osc.detune.setValueAtTime(((note * 7) % 5 - 2) * 0.75, startAt);
 
-        const peak = t.gain * this.sympatheticResonance;
+        const peak = t.gain * this.sympatheticResonance * depthScale;
         env.gain.setValueAtTime(0.0001, startAt);
         // Slow physical sympathetic string excitation swell (55ms)
         env.gain.linearRampToValueAtTime(peak, startAt + 0.055);
@@ -1577,35 +1578,160 @@ export class AudioEngine {
   }
 
   public noteOff(note: number, delaySec = 0): void {
-    if (this.sustainPedal) {
+    if (this.sustainDepth >= 0.72) {
       this.sustainedNotes.add(note);
+      return;
+    }
+    if (this.sustainDepth > 0.18) {
+      this.sustainedNotes.add(note);
+      this.applyHalfDamperToVoice(note, this.sustainDepth, delaySec);
       return;
     }
     this.releaseVoice(note, delaySec, false);
   }
 
-  public setSustain(pressed: boolean, delaySec = 0, silent = false): void {
-    if (this.sustainPedal === pressed) return;
-    this.sustainPedal = pressed;
+  public getSustainDepth(): number {
+    return this.sustainDepth;
+  }
+
+  private computeBaseReleaseSec(voice: ActiveVoice): number {
+    const isAcousticGrand = voice.preset === 'grand' || voice.preset === 'steinway';
+    const releaseScale = (PIANO_VOICINGS[this.voicing] ?? PIANO_VOICINGS.studio_ballad).releaseScale;
+    const grandRelease =
+      (voice.note >= 89 ? 2.25 : voice.note < 48 ? 0.68 : voice.note >= 84 ? 1.1 : 0.5) *
+      releaseScale;
+    return (
+      voice.customReleaseSec ??
+      (voice.preset === 'pad' ? 0.65 : isAcousticGrand ? grandRelease : 0.24)
+    );
+  }
+
+  private applyHalfDamperToVoice(note: number, depth: number, delaySec = 0): void {
+    const voice = this.activeVoices.get(note);
+    if (!voice || voice.released || !this.ctx) return;
+
+    const now = this.ctx.currentTime;
+    const requestedAt = now + Math.max(0, Math.min(0.15, delaySec));
+    const atTime = Math.max(requestedAt, voice.startedAt + 0.008);
+
+    // Smooth half-damper release curve across 0.18 < depth < 0.72:
+    // near 0.18 -> ~1.4x full-damper release; near 0.72 -> ~5.5x gentle resonant bloom
+    const t = Math.max(0, Math.min(1, (depth - 0.18) / (0.72 - 0.18)));
+    const halfScale = 1.4 + 4.1 * (t * t);
+    const halfReleaseSec = this.computeBaseReleaseSec(voice) * halfScale;
+
+    voice.halfDamped = true;
+    if (voice.releaseTimer) {
+      clearTimeout(voice.releaseTimer);
+      voice.releaseTimer = undefined;
+    }
+
+    this.cancelAndHold(voice.gain.gain, atTime);
+    voice.gain.gain.setTargetAtTime(0.0001, atTime, halfReleaseSec / 3.4);
+
+    const stopDelayMs = Math.max(40, (atTime - now + halfReleaseSec + 0.12) * 1000);
+    voice.releaseTimer = setTimeout(() => {
+      voice.releaseTimer = undefined;
+      for (const node of voice.nodes) {
+        try {
+          node.stop();
+        } catch {
+          // Ignore already stopped
+        }
+      }
+      voice.cleanup();
+      this.sustainedNotes.delete(note);
+      if (this.activeVoices.get(note) === voice) {
+        this.activeVoices.delete(note);
+      }
+    }, stopDelayMs);
+  }
+
+  public setSustain(pressed: boolean, delaySec = 0, silent = false, ccValue?: number): void {
+    const rawCc =
+      ccValue !== undefined && Number.isFinite(ccValue)
+        ? Math.max(0, Math.min(127, ccValue))
+        : pressed
+          ? 127
+          : 0;
+    const depth = rawCc / 127;
+    const engaged = depth > 0.18;
+    const prevDepth = this.sustainDepth;
+    const prevEngaged = prevDepth > 0.18;
+
+    if (Math.abs(depth - prevDepth) < 0.004 && this.sustainPedal === engaged) {
+      return;
+    }
+
+    this.sustainDepth = depth;
+    this.sustainPedal = engaged;
 
     const atTime = this.ctx
       ? this.ctx.currentTime + Math.max(0, Math.min(0.15, delaySec))
       : 0;
     this.updateWetGain(atTime);
     this.updateSympatheticBusGain(atTime);
-    if (!silent) {
-      this.triggerAcousticPedalSound(pressed, atTime);
+    if (!silent && prevEngaged !== engaged) {
+      this.triggerAcousticPedalSound(engaged, atTime);
     }
 
-    if (!pressed) {
+    if (depth <= 0.18) {
+      // Dampers fully seated on strings
+      this.lastAppliedHalfDamperDepth = -1;
       for (const note of this.sustainedNotes) {
         this.releaseVoice(note, delaySec, true);
       }
       this.sustainedNotes.clear();
-    } else if (this.ctx) {
-      // Authentic acoustic catch-pedaling: pressing the damper pedal immediately lifts dampers
-      // off freshly finger-released strings (e.g. leaping bass octaves caught 5–80ms after release).
-      // Notes explicitly cleared by a prior pedal-up are NOT re-caught so repedaling stays crisp.
+      return;
+    }
+
+    if (depth >= 0.72) {
+      // Dampers completely lifted: un-damp any half-damped sustained voices and catch fresh finger releases
+      this.lastAppliedHalfDamperDepth = -1;
+      if (this.ctx) {
+        const holdAt = Math.max(this.ctx.currentTime, atTime);
+        for (const note of this.sustainedNotes) {
+          const voice = this.activeVoices.get(note);
+          if (voice && voice.halfDamped && !voice.released) {
+            if (voice.releaseTimer) {
+              clearTimeout(voice.releaseTimer);
+              voice.releaseTimer = undefined;
+            }
+            this.cancelAndHold(voice.gain.gain, holdAt);
+            voice.halfDamped = false;
+          }
+        }
+        if (!prevEngaged) {
+          // Authentic acoustic catch-pedaling: pressing the damper pedal immediately lifts dampers
+          // off freshly finger-released strings (e.g. leaping bass octaves caught 5–95ms after release).
+          // Notes explicitly cleared by a prior pedal-up are NOT re-caught so repedaling stays crisp.
+          for (const [note, voice] of this.activeVoices.entries()) {
+            if (
+              voice.released &&
+              !voice.releasedByPedalUp &&
+              voice.releasedAt !== undefined &&
+              atTime - voice.releasedAt >= 0 &&
+              atTime - voice.releasedAt <= 0.095
+            ) {
+              if (voice.releaseTimer) {
+                clearTimeout(voice.releaseTimer);
+                voice.releaseTimer = undefined;
+              }
+              this.cancelAndHold(voice.gain.gain, holdAt);
+              voice.released = false;
+              voice.halfDamped = false;
+              voice.releasedAt = undefined;
+              this.sustainedNotes.add(note);
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    // Half-pedal zone (0.18 < depth < 0.72): dampers lightly kiss the strings
+    if (!prevEngaged && this.ctx) {
+      const holdAt = Math.max(this.ctx.currentTime, atTime);
       for (const [note, voice] of this.activeVoices.entries()) {
         if (
           voice.released &&
@@ -1618,11 +1744,19 @@ export class AudioEngine {
             clearTimeout(voice.releaseTimer);
             voice.releaseTimer = undefined;
           }
-          this.cancelAndHold(voice.gain.gain, Math.max(this.ctx.currentTime, atTime));
+          this.cancelAndHold(voice.gain.gain, holdAt);
           voice.released = false;
           voice.releasedAt = undefined;
           this.sustainedNotes.add(note);
         }
+      }
+    }
+
+    const crossedZone = prevDepth <= 0.18 || prevDepth >= 0.72;
+    if (crossedZone || Math.abs(depth - this.lastAppliedHalfDamperDepth) >= 0.03) {
+      this.lastAppliedHalfDamperDepth = depth;
+      for (const note of this.sustainedNotes) {
+        this.applyHalfDamperToVoice(note, depth, delaySec);
       }
     }
   }
@@ -1650,11 +1784,15 @@ export class AudioEngine {
     // Never truncate a sub-frame scheduled note's attack transient before it begins
     const releaseAt = Math.max(requestedAt, voice.startedAt + 0.008);
 
+    if (voice.releaseTimer) {
+      clearTimeout(voice.releaseTimer);
+      voice.releaseTimer = undefined;
+    }
+
     voice.released = true;
+    voice.halfDamped = false;
     voice.releasedAt = releaseAt;
     voice.releasedByPedalUp = byPedalUp;
-
-    const isAcousticGrand = voice.preset === 'grand' || voice.preset === 'steinway';
 
     // Trigger authentic Yamaha C5 damper release harmonic when lifting sustained keys
     if (voice.preset === 'grand' && releaseAt - voice.startedAt >= 0.05) {
@@ -1663,12 +1801,7 @@ export class AudioEngine {
 
     // Authentic grand piano damper acoustics scaled by voicing profile:
     // - F6–C8 (MIDI >= 89) have NO physical dampers on a real concert grand — they ring freely!
-    const releaseScale = (PIANO_VOICINGS[this.voicing] ?? PIANO_VOICINGS.studio_ballad).releaseScale;
-    const grandRelease =
-      (note >= 89 ? 2.25 : note < 48 ? 0.68 : note >= 84 ? 1.1 : 0.5) * releaseScale;
-    const releaseSec =
-      voice.customReleaseSec ??
-      (voice.preset === 'pad' ? 0.65 : isAcousticGrand ? grandRelease : 0.24);
+    const releaseSec = this.computeBaseReleaseSec(voice);
 
     this.cancelAndHold(voice.gain.gain, releaseAt);
     voice.gain.gain.setTargetAtTime(0.0001, releaseAt, releaseSec / 3.4);
@@ -1742,8 +1875,10 @@ export class AudioEngine {
 
   public stopAll(): void {
     this.sustainedNotes.clear();
-    if (this.sustainPedal) {
+    this.lastAppliedHalfDamperDepth = -1;
+    if (this.sustainPedal || this.sustainDepth > 0) {
       this.sustainPedal = false;
+      this.sustainDepth = 0;
       this.updateWetGain();
     }
     this.updateSympatheticBusGain();
