@@ -19,7 +19,8 @@ export type SustainListener = (
   pressed: boolean,
   timestamp: number,
   source?: NoteSource,
-  audioDelaySec?: number
+  audioDelaySec?: number,
+  value?: number
 ) => void;
 
 export type DeviceChangeListener = (
@@ -42,6 +43,7 @@ export class MidiEngine {
   // Pre-allocated sustain state per note
   public readonly sustainedNotes = new Uint8Array(128);
   public sustainPedal = false;
+  public sustainValue = 0;
 
   // Measured hardware MIDI callback latency in ms (performance.now() - event.timeStamp)
   public lastHardwareLatencyMs = 0;
@@ -158,10 +160,11 @@ export class MidiEngine {
     }
   }
 
-  public sendSustain(pressed: boolean): void {
+  public sendSustain(pressed: boolean, value = pressed ? 127 : 0): void {
     if (!this.activeOutputPort) return;
+    const clampedValue = Math.max(0, Math.min(127, Math.round(value)));
     try {
-      this.activeOutputPort.send([0xb0, 64, pressed ? 127 : 0]);
+      this.activeOutputPort.send([0xb0, 64, clampedValue]);
     } catch {
       // Ignore
     }
@@ -230,8 +233,8 @@ export class MidiEngine {
     } else if (status === 0x80) {
       this.triggerNoteOff(d1, now, 'midi');
     } else if (status === 0xb0 && d1 === 64) {
-      // Sustain Pedal (CC 64)
-      this.triggerSustain(d2 >= 64, now, 'midi');
+      // Sustain Pedal (CC 64) — continuous 0..127 for half-pedal support
+      this.triggerSustain(d2 >= 64, now, 'midi', 0, d2);
     }
   };
 
@@ -281,24 +284,28 @@ export class MidiEngine {
     pressed: boolean,
     timestamp = performance.now(),
     source: NoteSource = 'keyboard',
-    audioDelaySec = 0
+    audioDelaySec = 0,
+    value = pressed ? 127 : 0
   ): void {
-    if (this.sustainPedal === pressed) return;
+    const clampedValue = Math.max(0, Math.min(127, Math.round(value)));
+    if (this.sustainPedal === pressed && this.sustainValue === clampedValue) return;
     this.sustainPedal = pressed;
+    this.sustainValue = clampedValue;
     if (!pressed) {
       this.sustainedNotes.fill(0);
     }
     if (this.shouldForwardOutput(source)) {
-      this.sendSustain(pressed);
+      this.sendSustain(pressed, clampedValue);
     }
     for (const listener of this.sustainListeners) {
-      listener(pressed, timestamp, source, audioDelaySec);
+      listener(pressed, timestamp, source, audioDelaySec, clampedValue);
     }
   }
 
   public panic(): void {
     const now = performance.now();
     this.sustainPedal = false;
+    this.sustainValue = 0;
     this.sustainedNotes.fill(0);
     this.sendAllNotesOff();
     for (let note = 0; note < 128; note++) {
@@ -310,7 +317,7 @@ export class MidiEngine {
       }
     }
     for (const listener of this.sustainListeners) {
-      listener(false, now);
+      listener(false, now, undefined, 0, 0);
     }
   }
 

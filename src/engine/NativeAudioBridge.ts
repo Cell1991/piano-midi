@@ -152,6 +152,7 @@ export interface NativeMidiMirrorEvent {
   note?: number;
   velocity?: number;
   down?: boolean;
+  value?: number;
   port?: string;
 }
 
@@ -369,6 +370,7 @@ export class NativeAudioBridge {
             note?: number;
             velocity?: number;
             down?: boolean;
+            value?: number;
             port?: string;
             status?: NativeAudioStatus;
           };
@@ -379,6 +381,7 @@ export class NativeAudioBridge {
                 note: msg.note,
                 velocity: msg.velocity,
                 down: msg.down,
+                value: msg.value,
                 port: msg.port,
               });
             }
@@ -443,8 +446,10 @@ export class NativeAudioBridge {
     this.sendRaw(payload, delaySec);
   }
 
-  public sendSustain(down: boolean, delaySec = 0): void {
-    const payload = `{"kind":"sustain","down":${down ? 'true' : 'false'}}`;
+  public sendSustain(down: boolean, delaySec = 0, value?: number): void {
+    const raw = value !== undefined ? value : down ? 127 : 0;
+    const clampedInt = Math.max(0, Math.min(127, Math.round(raw)));
+    const payload = `{"kind":"sustain","down":${down ? 'true' : 'false'},"value":${clampedInt}}`;
     this.sendRaw(payload, delaySec);
   }
 

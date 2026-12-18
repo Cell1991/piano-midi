@@ -12,10 +12,16 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/vexflow')) return 'vendor-vexflow';
-          if (id.includes('node_modules/framer-motion')) return 'vendor-motion';
-          if (id.includes('node_modules/@phosphor-icons/react')) return 'vendor-icons-phosphor';
-          if (id.includes('node_modules/lucide-react')) return 'vendor-icons-lucide';
+          const normalizedId = id.replace(/\\/g, '/');
+          if (normalizedId.includes('node_modules/vexflow')) return 'vendor-vexflow';
+          if (normalizedId.includes('node_modules/framer-motion')) return 'vendor-motion';
+          if (normalizedId.includes('node_modules/@phosphor-icons/react')) return 'vendor-icons-phosphor';
+          if (
+            normalizedId.endsWith('/src/engine/PianoNotionEngine.ts') ||
+            normalizedId.endsWith('/src/engine/GardnerReadManual.ts')
+          ) {
+            return 'piano-study-data';
+          }
         },
       },
     },

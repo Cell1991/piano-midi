@@ -23,20 +23,20 @@ import {
   Voice,
 } from 'vexflow';
 import {
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
-  Download,
-  FileCode2,
+  ArrowCounterClockwise,
+  CaretLeft,
+  CaretRight,
+  CaretUp,
+  DownloadSimple,
+  FileCode,
   Keyboard,
   Pause,
   Play,
   Printer,
   Repeat,
-  RotateCcw,
   Timer,
-  Youtube,
-} from 'lucide-react';
+  YoutubeLogo,
+} from '@phosphor-icons/react';
 import { ParsedMidiFile } from '../types/midi';
 import {
   QuantizedMeasure,
@@ -2392,7 +2392,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
                 }`}
                 title="Toggle Metronome"
               >
-                <Timer className="h-3.5 w-3.5" />
+                <Timer size={14} weight="regular" />
                 <span>
                   {song?.bpm ?? 120} BPM · {effectiveTs.tsNum}/{effectiveTs.tsDen}
                 </span>
@@ -2440,7 +2440,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
                 }`}
                 title="Loop selected measures (A-B Loop)"
               >
-                <Repeat className="h-4 w-4" />
+                <Repeat size={16} weight="regular" />
                 {!loopEnabled && <span className="hidden xl:inline">Loop</span>}
               </button>
 
@@ -2588,7 +2588,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
                 }`}
                 title="Export MusicXML or Print A4 PDF score"
               >
-                <Download className="h-3.5 w-3.5" />
+                <DownloadSimple size={14} weight="regular" />
                 <span>Export</span>
               </button>
 
@@ -2602,7 +2602,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
                     }}
                     className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition hover:bg-white/[0.07]"
                   >
-                    <FileCode2 className="mt-0.5 h-4 w-4 shrink-0 text-[#D8A35D]" />
+                    <FileCode size={16} weight="regular" className="mt-0.5 shrink-0 text-[#D8A35D]" />
                     <div className="min-w-0">
                       <div className="text-[13px] font-medium text-[#F4F1EA]">
                         Export MusicXML (.musicxml)
@@ -2620,7 +2620,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
                     }}
                     className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition hover:bg-white/[0.07]"
                   >
-                    <Printer className="mt-0.5 h-4 w-4 shrink-0 text-[#C8C5BE]" />
+                    <Printer size={16} weight="regular" className="mt-0.5 shrink-0 text-[#C8C5BE]" />
                     <div className="min-w-0">
                       <div className="text-[13px] font-medium text-[#F4F1EA]">
                         Print / Save PDF (A4)
@@ -2651,7 +2651,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
                   : 'Toggle computer keyboard piano input'
               }
             >
-              <Keyboard className="h-3.5 w-3.5" />
+              <Keyboard size={14} weight="regular" />
               <span>Keyboard</span>
             </button>
           )}
@@ -2675,7 +2675,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
                     : 'Show synced YouTube video panel'
                 }
               >
-                <Youtube className="h-4 w-4 text-[#E5484D]" />
+                <YoutubeLogo size={16} weight="fill" className="text-[#E5484D]" />
                 <span>YouTube</span>
               </button>
             )}
@@ -2690,9 +2690,9 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
               title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
             >
               {isPlaying ? (
-                <Pause className="h-3.5 w-3.5 fill-current" />
+                <Pause size={14} weight="fill" />
               ) : (
-                <Play className="h-3.5 w-3.5 fill-current" />
+                <Play size={14} weight="fill" />
               )}
               <span>{isPlaying ? 'Pause' : 'Play'}</span>
             </button>
@@ -2714,7 +2714,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
                   className="rounded-md p-1 text-[#A8A59E] transition hover:bg-white/[0.06] hover:text-[#F4F1EA]"
                   title="Previous measure"
                 >
-                  <ChevronLeft className="h-4 w-4" />
+                  <CaretLeft size={16} weight="regular" />
                 </button>
 
                 {isEditingMeasure ? (
@@ -2763,7 +2763,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
                   className="rounded-md p-1 text-[#A8A59E] transition hover:bg-white/[0.06] hover:text-[#F4F1EA]"
                   title="Next measure"
                 >
-                  <ChevronRight className="h-4 w-4" />
+                  <CaretRight size={16} weight="regular" />
                 </button>
 
                 <button
@@ -2788,7 +2788,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
                       : 'Restart to beginning (m. 1)'
                   }
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
+                  <ArrowCounterClockwise size={14} weight="regular" />
                 </button>
               </div>
 
@@ -2889,8 +2889,10 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
             className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-[#C8C5BE] transition hover:bg-white/[0.06] hover:text-[#F4F1EA]"
             title={open ? 'Hide sheet music' : 'Show sheet music'}
           >
-            <ChevronUp
-              className={`h-4 w-4 transition-transform duration-300 ${
+            <CaretUp
+              size={16}
+              weight="regular"
+              className={`transition-transform duration-300 ${
                 open ? '' : 'rotate-180'
               }`}
             />

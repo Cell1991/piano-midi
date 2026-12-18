@@ -7,14 +7,14 @@ import React, {
   useState,
 } from 'react';
 import {
-  ExternalLink,
+  ArrowClockwise,
+  ArrowCounterClockwise,
+  ArrowSquareOut,
   Pause,
   Play,
-  RotateCcw,
-  RotateCw,
-  Volume2,
-  VolumeX,
-} from 'lucide-react';
+  SpeakerHigh,
+  SpeakerSlash,
+} from '@phosphor-icons/react';
 
 export type AudioSourceMode = 'piano' | 'youtube' | 'both';
 
@@ -796,7 +796,7 @@ export const FloatingYoutubePlayer = forwardRef<
                       rel="noreferrer"
                       className="flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-white/20"
                     >
-                      <ExternalLink className="h-3.5 w-3.5" />
+                      <ArrowSquareOut size={14} weight="regular" />
                       Open in YouTube
                     </a>
                     <button
@@ -863,7 +863,7 @@ export const FloatingYoutubePlayer = forwardRef<
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#9A9892] transition hover:bg-white/[0.07] hover:text-[#EFECE6]"
                 title="Back 10s"
               >
-                <RotateCcw className="h-4 w-4" />
+                <ArrowCounterClockwise size={16} weight="regular" />
               </button>
 
               <button
@@ -873,9 +873,9 @@ export const FloatingYoutubePlayer = forwardRef<
                 title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
               >
                 {isPlaying ? (
-                  <Pause className="h-4 w-4 fill-current" />
+                  <Pause size={16} weight="fill" />
                 ) : (
-                  <Play className="ml-0.5 h-4 w-4 fill-current" />
+                  <Play size={16} weight="fill" className="ml-0.5" />
                 )}
               </button>
 
@@ -885,7 +885,7 @@ export const FloatingYoutubePlayer = forwardRef<
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#9A9892] transition hover:bg-white/[0.07] hover:text-[#EFECE6]"
                 title="Forward 10s"
               >
-                <RotateCw className="h-4 w-4" />
+                <ArrowClockwise size={16} weight="regular" />
               </button>
 
               <span className="shrink-0 pl-0.5 font-mono text-[12.5px] font-medium tabular-nums text-[#C8C5BE]">
@@ -906,9 +906,9 @@ export const FloatingYoutubePlayer = forwardRef<
                     title={ytManualMuted ? 'Unmute YouTube' : 'Mute YouTube'}
                   >
                     {ytManualMuted || ytVolume === 0 ? (
-                      <VolumeX className="h-4 w-4 text-[#5A5854]" />
+                      <SpeakerSlash size={16} weight="regular" className="text-[#5A5854]" />
                     ) : (
-                      <Volume2 className="h-4 w-4" />
+                      <SpeakerHigh size={16} weight="regular" />
                     )}
                   </button>
                   {showVolSlider && (

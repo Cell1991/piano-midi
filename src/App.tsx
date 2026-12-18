@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig, motion } from 'framer-motion';
 import {
   BookOpenText,
@@ -44,7 +44,6 @@ import {
 } from './types/midi';
 import { PIANO_VOICINGS } from './engine/StudioAcousticDSP';
 import { VisualizerCanvas } from './components/VisualizerCanvas';
-import { SheetMusicPanel } from './components/SheetMusicPanel';
 import {
   FloatingPitchPiano,
   FloatingPitchPianoHandle,
@@ -56,11 +55,6 @@ import {
   FloatingYoutubePlayerHandle,
 } from './components/FloatingYoutubePlayer';
 import { AppPage, pageToHash, parsePageFromHash } from './pages/router';
-import { LibraryPage } from './pages/LibraryPage';
-import { PracticePage } from './pages/PracticePage';
-import { NotationPage } from './pages/NotationPage';
-import { StudioPage } from './pages/StudioPage';
-import { ProAudioPage } from './pages/ProAudioPage';
 import { detectSongKey } from './engine/KeyDetector';
 import {
   LibrarySong,
@@ -72,6 +66,34 @@ import {
   YoutubeTranscribeMode,
   transcribeYoutubeUrl,
 } from './engine/YoutubeTranscriber';
+
+const SheetMusicPanel = lazy(() =>
+  import('./components/SheetMusicPanel').then((m) => ({ default: m.SheetMusicPanel }))
+);
+const LibraryPage = lazy(() =>
+  import('./pages/LibraryPage').then((m) => ({ default: m.LibraryPage }))
+);
+const PracticePage = lazy(() =>
+  import('./pages/PracticePage').then((m) => ({ default: m.PracticePage }))
+);
+const NotationPage = lazy(() =>
+  import('./pages/NotationPage').then((m) => ({ default: m.NotationPage }))
+);
+const StudioPage = lazy(() =>
+  import('./pages/StudioPage').then((m) => ({ default: m.StudioPage }))
+);
+const ProAudioPage = lazy(() =>
+  import('./pages/ProAudioPage').then((m) => ({ default: m.ProAudioPage }))
+);
+
+const PageLoadingFallback: React.FC = () => (
+  <div className="fixed inset-x-0 bottom-0 top-[56px] z-20 flex items-center justify-center bg-[#F9F8F6] text-[#787670]">
+    <div className="flex items-center gap-2.5 font-mono text-[12px] uppercase tracking-[0.1em]">
+      <CircleNotch size={16} weight="bold" className="animate-spin text-[#9A5B13]" />
+      <span>Loading workspace...</span>
+    </div>
+  </div>
+);
 
 export function App() {
   const midiEngine = useMemo(() => new MidiEngine(), []);
@@ -301,16 +323,16 @@ export function App() {
       refreshChordHud();
     });
 
-    const unsubSustain = midiEngine.onSustain((pressed, _ts, source, audioDelaySec) => {
+    const unsubSustain = midiEngine.onSustain((pressed, _ts, source, audioDelaySec, value) => {
       if (nativeActiveRef.current) {
         if (!isMirroringNativeMidiRef.current) {
           const skipDupHw = source === 'midi' && nativeHasDirectMidiRef.current;
           if (!skipDupHw && (source !== 'player' || !mutePlayerAudioRef.current)) {
-            nativeBridge.sendSustain(pressed, audioDelaySec);
+            nativeBridge.sendSustain(pressed, audioDelaySec, value);
           }
         }
       } else if (source !== 'player' || !mutePlayerAudioRef.current) {
-        audioEngine.setSustain(pressed, audioDelaySec);
+        audioEngine.setSustain(pressed, audioDelaySec, false, value);
       }
       refreshChordHud();
     });
@@ -331,7 +353,7 @@ export function App() {
         } else if (ev.kind === 'off' && ev.note !== undefined) {
           midiEngine.triggerNoteOff(ev.note, now, 'midi');
         } else if (ev.kind === 'sustain') {
-          midiEngine.triggerSustain(Boolean(ev.down), now, 'midi');
+          midiEngine.triggerSustain(Boolean(ev.down), now, 'midi', 0, ev.value);
         }
       } finally {
         isMirroringNativeMidiRef.current = false;
@@ -1727,190 +1749,204 @@ export function App() {
         </button>
       )}
 
-      <SheetMusicPanel
-        open={activePage === 'play' && sheetOpen}
-        zenMode={settings.zenMode}
-        onClose={handleToggleSheet}
-        song={activeSong}
-        currentTimeMs={playerState.currentTimeMs}
-        getCurrentTimeMs={getPlayerTimeMs}
-        onSeek={handleSeek}
-        rightOccupied={false}
-        isPlaying={playerState.isPlaying}
-        onPlayPause={handlePlayPause}
-        onStop={handleStop}
-        onLoopRangeChange={handleLoopRangeChange}
-        metronomeEnabled={metronomeEnabled}
-        onToggleMetronome={handleToggleMetronome}
-        focusPlayheadKey={focusPlayheadKey}
-        hasYoutube={Boolean(activeYoutubeVideoId)}
-        youtubeOpen={ytPlayerOpen}
-        onToggleYoutube={handleToggleYtPlayer}
-        keyboardPlayEnabled={keyboardPlayEnabled}
-        keyboardOctaveShift={keyboardOctaveShift}
-        onToggleKeyboardPlay={() => setKeyboardPlayEnabled((v) => !v)}
-        leftSlot={
-          <FloatingYoutubePlayer
-            ref={ytPlayerRef}
-            open={activePage === 'play' && ytPlayerOpen}
-            backgroundKeepAlive={ytPlayerOpen}
-            videoId={activeYoutubeVideoId}
+      {(sheetOpen || ytPlayerOpen) && (
+        <Suspense fallback={null}>
+          <SheetMusicPanel
+            open={activePage === 'play' && sheetOpen}
+            zenMode={settings.zenMode}
+            onClose={handleToggleSheet}
+            song={activeSong}
+            currentTimeMs={playerState.currentTimeMs}
+            getCurrentTimeMs={getPlayerTimeMs}
+            onSeek={handleSeek}
+            rightOccupied={false}
             isPlaying={playerState.isPlaying}
-            playbackRate={playerState.playbackRate}
-            audioSourceMode={audioSourceMode}
-            initialSeekSec={Math.max(0, (playerState.currentTimeMs + activeYoutubeOffsetMs) / 1000)}
-            onChangeAudioSourceMode={handleChangeAudioSourceMode}
-            onYtPlayStateChange={handleYtPlayStateChange}
-            onYtTimeSync={handleYtTimeSync}
-            onTogglePlayPause={handlePlayPause}
-            onSkipSeconds={handleYtSkipSeconds}
+            onPlayPause={handlePlayPause}
+            onStop={handleStop}
+            onLoopRangeChange={handleLoopRangeChange}
+            metronomeEnabled={metronomeEnabled}
+            onToggleMetronome={handleToggleMetronome}
+            focusPlayheadKey={focusPlayheadKey}
+            hasYoutube={Boolean(activeYoutubeVideoId)}
+            youtubeOpen={ytPlayerOpen}
+            onToggleYoutube={handleToggleYtPlayer}
+            keyboardPlayEnabled={keyboardPlayEnabled}
+            keyboardOctaveShift={keyboardOctaveShift}
+            onToggleKeyboardPlay={() => setKeyboardPlayEnabled((v) => !v)}
+            leftSlot={
+              <FloatingYoutubePlayer
+                ref={ytPlayerRef}
+                open={activePage === 'play' && ytPlayerOpen}
+                backgroundKeepAlive={ytPlayerOpen}
+                videoId={activeYoutubeVideoId}
+                isPlaying={playerState.isPlaying}
+                playbackRate={playerState.playbackRate}
+                audioSourceMode={audioSourceMode}
+                initialSeekSec={Math.max(0, (playerState.currentTimeMs + activeYoutubeOffsetMs) / 1000)}
+                onChangeAudioSourceMode={handleChangeAudioSourceMode}
+                onYtPlayStateChange={handleYtPlayStateChange}
+                onYtTimeSync={handleYtTimeSync}
+                onTogglePlayPause={handlePlayPause}
+                onSkipSeconds={handleYtSkipSeconds}
+              />
+            }
           />
-        }
-      />
+        </Suspense>
+      )}
 
       {/* =====================================================================
           PAGE 2: SONG LIBRARY & YOUTUBE AI TRANSCRIPTION
       ===================================================================== */}
       {!settings.zenMode && activePage === 'library' && (
-        <LibraryPage
-          activeSong={activeSong}
-          activeLibrarySongId={activeLibrarySongId}
-          ytUrl={ytUrl}
-          onYtUrlChange={setYtUrl}
-          isYoutubeUrl={isYoutubeUrl}
-          ytMode={ytMode}
-          onYtModeChange={setYtMode}
-          ytLoading={ytLoading}
-          ytProgress={ytProgress}
-          ytError={ytError}
-          onClearYtError={() => setYtError(null)}
-          humanizeTranscribeStage={humanizeTranscribeStage}
-          libraryRefreshKey={libraryRefreshKey}
-          onSubmitYoutube={(e) => void handleTranscribeYoutube(e)}
-          onSelectLibrarySong={handleSelectLibrarySong}
-          onRetranscribeYoutube={(url, mode) => {
-            setYtUrl(url);
-            setYtMode(mode);
-            void runYoutubeTranscribe(url, mode, true);
-          }}
-          onUploadMidiClick={() => fileInputRef.current?.click()}
-          onSwitchFreePlay={handleSwitchFreePlay}
-          onOpenStage={() => navigateTo('play')}
-        />
+        <Suspense fallback={<PageLoadingFallback />}>
+          <LibraryPage
+            activeSong={activeSong}
+            activeLibrarySongId={activeLibrarySongId}
+            ytUrl={ytUrl}
+            onYtUrlChange={setYtUrl}
+            isYoutubeUrl={isYoutubeUrl}
+            ytMode={ytMode}
+            onYtModeChange={setYtMode}
+            ytLoading={ytLoading}
+            ytProgress={ytProgress}
+            ytError={ytError}
+            onClearYtError={() => setYtError(null)}
+            humanizeTranscribeStage={humanizeTranscribeStage}
+            libraryRefreshKey={libraryRefreshKey}
+            onSubmitYoutube={(e) => void handleTranscribeYoutube(e)}
+            onSelectLibrarySong={handleSelectLibrarySong}
+            onRetranscribeYoutube={(url, mode) => {
+              setYtUrl(url);
+              setYtMode(mode);
+              void runYoutubeTranscribe(url, mode, true);
+            }}
+            onUploadMidiClick={() => fileInputRef.current?.click()}
+            onSwitchFreePlay={handleSwitchFreePlay}
+            onOpenStage={() => navigateTo('play')}
+          />
+        </Suspense>
       )}
 
       {/* =====================================================================
           PAGE 3: PIANO NOTION — CONSERVATORY PRACTICE & FINGERINGS
       ===================================================================== */}
       {!settings.zenMode && activePage === 'practice' && (
-        <PracticePage
-          midiEngine={midiEngine}
-          onAuditionChord={handleAuditionChord}
-          onLoadParsedMidi={handleLoadParsedMidi}
-        />
+        <Suspense fallback={<PageLoadingFallback />}>
+          <PracticePage
+            midiEngine={midiEngine}
+            onAuditionChord={handleAuditionChord}
+            onLoadParsedMidi={handleLoadParsedMidi}
+          />
+        </Suspense>
       )}
 
       {/* =====================================================================
           PAGE 4: GARDNER READ — MUSIC NOTATION MANUAL (26 CHAPTERS)
       ===================================================================== */}
       {!settings.zenMode && activePage === 'notation' && (
-        <NotationPage onAuditionChord={handleAuditionChord} />
+        <Suspense fallback={<PageLoadingFallback />}>
+          <NotationPage onAuditionChord={handleAuditionChord} />
+        </Suspense>
       )}
 
       {/* =====================================================================
           PAGE 5: STUDIO — FULL-BLEED LIVE STAGE WORKBENCH
       ===================================================================== */}
       {!settings.zenMode && activePage === 'studio' && (
-        <StudioPage
-          midiEngine={midiEngine}
-          onUnlockAudio={unlockAudio}
-          settings={settings}
-          onChangeSettings={setSettings}
-          onResetDefaults={handleResetDefaults}
-          onEnterZenMode={() => {
-            navigateTo('play');
-            setSettings((prev) => ({ ...prev, zenMode: true }));
-          }}
-          soundPreset={soundPreset}
-          onPresetChange={(p) => {
-            unlockAudio();
-            handlePresetChange(p);
-          }}
-          pianoVoicing={pianoVoicing}
-          onPianoVoicingChange={handlePianoVoicingChange}
-          acousticSpace={acousticSpace}
-          onAcousticSpaceChange={handleAcousticSpaceChange}
-          sympatheticResonance={sympatheticResonance}
-          onSympatheticResonanceChange={(depth) => {
-            unlockAudio();
-            setSympatheticResonance(depth);
-          }}
-          sampleStatus={sampleStatus}
-          audioEnabled={audioEnabled}
-          onToggleAudio={toggleAudio}
-          volume={volume}
-          onVolumeChange={handleVolumeChange}
-          reverbMix={reverbMix}
-          onReverbChange={handleReverbChange}
-          sf2Info={sf2Info}
-          sf2Loading={sf2Loading}
-          sf2Error={sf2Error}
-          onImportSf2Click={() => sf2InputRef.current?.click()}
-          onSelectSf2Preset={(idx) => {
-            audioEngine.setSoundFontPreset(idx);
-            handlePresetChange('sf2');
-          }}
-          onAuditionChord={handleAuditionChord}
-          audioLatencyMode={audioLatencyMode}
-          onAudioLatencyModeChange={(m) => {
-            setAudioLatencyMode(m);
-            audioEngine.setLatencyMode(m);
-          }}
-          latencyMs={latencyMs}
-          audioLatencyMs={audioLatencyMs}
-          trimSavedMs={trimSavedMs}
-          nativeStatus={nativeStatus}
-          onOpenNativeStudio={() => navigateTo('audio')}
-          midiSupported={midiSupported}
-          midiError={midiError ?? null}
-          inputDevices={devices}
-          selectedInput={selectedDevice}
-          onSelectInput={(id) => {
-            setSelectedDevice(id);
-            midiEngine.setSelectedDevice(id);
-          }}
-          outputDevices={outputDevices}
-          selectedOutput={selectedOutput}
-          onSelectOutput={(id) => {
-            setSelectedOutput(id);
-            midiEngine.setSelectedOutput(id);
-          }}
-          onPanic={() => {
-            midiEngine.panic();
-            audioEngine.stopAll();
-            void nativeBridge.panic();
-          }}
-          keyboardPlayEnabled={keyboardPlayEnabled}
-          onToggleKeyboardPlay={() => setKeyboardPlayEnabled((v) => !v)}
-          keyboardOctaveShift={keyboardOctaveShift}
-        />
+        <Suspense fallback={<PageLoadingFallback />}>
+          <StudioPage
+            midiEngine={midiEngine}
+            onUnlockAudio={unlockAudio}
+            settings={settings}
+            onChangeSettings={setSettings}
+            onResetDefaults={handleResetDefaults}
+            onEnterZenMode={() => {
+              navigateTo('play');
+              setSettings((prev) => ({ ...prev, zenMode: true }));
+            }}
+            soundPreset={soundPreset}
+            onPresetChange={(p) => {
+              unlockAudio();
+              handlePresetChange(p);
+            }}
+            pianoVoicing={pianoVoicing}
+            onPianoVoicingChange={handlePianoVoicingChange}
+            acousticSpace={acousticSpace}
+            onAcousticSpaceChange={handleAcousticSpaceChange}
+            sympatheticResonance={sympatheticResonance}
+            onSympatheticResonanceChange={(depth) => {
+              unlockAudio();
+              setSympatheticResonance(depth);
+            }}
+            sampleStatus={sampleStatus}
+            audioEnabled={audioEnabled}
+            onToggleAudio={toggleAudio}
+            volume={volume}
+            onVolumeChange={handleVolumeChange}
+            reverbMix={reverbMix}
+            onReverbChange={handleReverbChange}
+            sf2Info={sf2Info}
+            sf2Loading={sf2Loading}
+            sf2Error={sf2Error}
+            onImportSf2Click={() => sf2InputRef.current?.click()}
+            onSelectSf2Preset={(idx) => {
+              audioEngine.setSoundFontPreset(idx);
+              handlePresetChange('sf2');
+            }}
+            onAuditionChord={handleAuditionChord}
+            audioLatencyMode={audioLatencyMode}
+            onAudioLatencyModeChange={(m) => {
+              setAudioLatencyMode(m);
+              audioEngine.setLatencyMode(m);
+            }}
+            latencyMs={latencyMs}
+            audioLatencyMs={audioLatencyMs}
+            trimSavedMs={trimSavedMs}
+            nativeStatus={nativeStatus}
+            onOpenNativeStudio={() => navigateTo('audio')}
+            midiSupported={midiSupported}
+            midiError={midiError ?? null}
+            inputDevices={devices}
+            selectedInput={selectedDevice}
+            onSelectInput={(id) => {
+              setSelectedDevice(id);
+              midiEngine.setSelectedDevice(id);
+            }}
+            outputDevices={outputDevices}
+            selectedOutput={selectedOutput}
+            onSelectOutput={(id) => {
+              setSelectedOutput(id);
+              midiEngine.setSelectedOutput(id);
+            }}
+            onPanic={() => {
+              midiEngine.panic();
+              audioEngine.stopAll();
+              void nativeBridge.panic();
+            }}
+            keyboardPlayEnabled={keyboardPlayEnabled}
+            onToggleKeyboardPlay={() => setKeyboardPlayEnabled((v) => !v)}
+            keyboardOctaveShift={keyboardOctaveShift}
+          />
+        </Suspense>
       )}
 
       {/* =====================================================================
           PAGE 6: PRO AUDIO — NATIVE STUDIO LOW-LATENCY & JAM ROUTING
       ===================================================================== */}
       {!settings.zenMode && activePage === 'audio' && (
-        <ProAudioPage
-          bridge={nativeBridge}
-          status={nativeStatus}
-          initialVolume={volume}
-          initialReverbMix={reverbMix}
-          pianoVoicing={pianoVoicing}
-          acousticSpace={acousticSpace}
-          onChangeVoicing={handlePianoVoicingChange}
-          onChangeSpace={handleAcousticSpaceChange}
-          onOpenStudioSettings={() => navigateTo('studio')}
-        />
+        <Suspense fallback={<PageLoadingFallback />}>
+          <ProAudioPage
+            bridge={nativeBridge}
+            status={nativeStatus}
+            initialVolume={volume}
+            initialReverbMix={reverbMix}
+            pianoVoicing={pianoVoicing}
+            acousticSpace={acousticSpace}
+            onChangeVoicing={handlePianoVoicingChange}
+            onChangeSpace={handleAcousticSpaceChange}
+            onOpenStudioSettings={() => navigateTo('studio')}
+          />
+        </Suspense>
       )}
 
       {/* Global Floating 2-Octave Picture-in-Picture Pitch Piano (1-click OS Always-on-Top PiP) */}
