@@ -59,6 +59,8 @@ PIANO_CKPT_URL = (
 # In-memory job tracker for real-time progress %
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
+_JOB_TTL_SECONDS = 30 * 60
+_GPU_JOB_SEM = threading.Semaphore(1)
 
 # GPU model cache (loaded once, reused across requests for 0ms startup overhead)
 _MODEL_LOCK = threading.Lock()
@@ -98,6 +100,7 @@ class BookmarkCreateRequest(BaseModel):
     label: str
     start_measure: int
     end_measure: int
+    tempo_pct: int = 100
 
 
 class NativeAudioStartRequest(BaseModel):
@@ -172,13 +175,55 @@ def _mirror_hw_midi_to_ws(payload: dict[str, Any]) -> None:
             loop.call_soon_threadsafe(asyncio.create_task, _broadcast_native_ws(payload))
         except Exception:
             pass
-    tempo_pct: int = 100
+
+
+def _prune_expired_jobs_locked(now: float | None = None) -> None:
+    cutoff = (now if now is not None else time.time()) - _JOB_TTL_SECONDS
+    expired = [
+        jid
+        for jid, job in JOBS.items()
+        if job.get("done") and float(job.get("updated_at") or job.get("created_at") or 0.0) < cutoff
+    ]
+    for jid in expired:
+        JOBS.pop(jid, None)
 
 
 def update_job(job_id: str, **kwargs: Any) -> None:
     with JOBS_LOCK:
         if job_id in JOBS:
             JOBS[job_id].update(kwargs)
+            JOBS[job_id]["updated_at"] = time.time()
+
+
+_MIDI_UPLOAD_MAX_BYTES = 20 * 1024 * 1024
+_AUDIO_UPLOAD_MAX_BYTES = 150 * 1024 * 1024
+_SF2_UPLOAD_MAX_BYTES = 512 * 1024 * 1024
+
+
+async def _read_upload_bounded(file: UploadFile, max_bytes: int, label: str = "ไฟล์") -> bytes:
+    """Reads an UploadFile in chunks and raises HTTP 413 if it exceeds max_bytes."""
+    chunks: list[bytes] = []
+    total = 0
+    chunk_size = 1024 * 1024
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            limit_mb = max_bytes // (1024 * 1024)
+            raise HTTPException(
+                status_code=413,
+                detail=f"{label}มีขนาดใหญ่เกินกำหนด (สูงสุด {limit_mb} MB)",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _validate_local_path(raw_path: str, *, label: str) -> Path:
+    if not raw_path or "\x00" in raw_path or not raw_path.strip():
+        raise HTTPException(status_code=400, detail=f"{label}ไม่ถูกต้อง")
+    return Path(raw_path.strip())
 
 
 def get_ffmpeg_path() -> str | None:
@@ -2544,54 +2589,56 @@ def process_youtube_job(
             raw_audio = audio_files[0]
             song_title = raw_audio.stem
 
-            if mode == "vocal_melody":
-                use_roformer = bool(deps.get("audio_separator", False))
-                if use_roformer or deps["demucs"]:
-                    try:
-                        vocals_16k, full_mix_16k = separate_vocals_from_mix_gpu(
-                            raw_audio, work_dir=tmp_dir, job_id=job_id, use_roformer=use_roformer
-                        )
-                    except Exception as exc:
-                        print(f"[Separation vocal_melody warning] falling back to direct audio: {exc}")
+            update_job(job_id, progress=16, stage="กำลังรอคิว GPU...")
+            with _GPU_JOB_SEM:
+                if mode == "vocal_melody":
+                    use_roformer = bool(deps.get("audio_separator", False))
+                    if use_roformer or deps["demucs"]:
+                        try:
+                            vocals_16k, full_mix_16k = separate_vocals_from_mix_gpu(
+                                raw_audio, work_dir=tmp_dir, job_id=job_id, use_roformer=use_roformer
+                            )
+                        except Exception as exc:
+                            print(f"[Separation vocal_melody warning] falling back to direct audio: {exc}")
+                            if job_id:
+                                update_job(job_id, progress=32, stage="กำลังถอดรหัสเสียงความละเอียดสูง...")
+                            direct_16k = decode_audio_ffmpeg(raw_audio, sr=16000, channels=1)
+                            vocals_16k, full_mix_16k = direct_16k, direct_16k
+                    else:
                         if job_id:
                             update_job(job_id, progress=32, stage="กำลังถอดรหัสเสียงความละเอียดสูง...")
                         direct_16k = decode_audio_ffmpeg(raw_audio, sr=16000, channels=1)
                         vocals_16k, full_mix_16k = direct_16k, direct_16k
+
+                    mid_path, lead_shift_ms = transcribe_vocal_melody_waveform(
+                        vocals_16k,
+                        full_mix_16k,
+                        tmp_dir,
+                        job_id=job_id,
+                    )
+                    title_suffix = "Vocal Melody"
+                    engine_ver = VOCAL_ENGINE_VERSION
                 else:
-                    if job_id:
-                        update_job(job_id, progress=32, stage="กำลังถอดรหัสเสียงความละเอียดสูง...")
-                    direct_16k = decode_audio_ffmpeg(raw_audio, sr=16000, channels=1)
-                    vocals_16k, full_mix_16k = direct_16k, direct_16k
+                    stereo_44k, strict_band = extract_piano_audio_for_mode(
+                        raw_audio,
+                        mode,
+                        deps,
+                        work_dir=tmp_dir,
+                        job_id=job_id,
+                        dereverb=dereverb,
+                    )
 
-                mid_path, lead_shift_ms = transcribe_vocal_melody_waveform(
-                    vocals_16k,
-                    full_mix_16k,
-                    tmp_dir,
-                    job_id=job_id,
-                )
-                title_suffix = "Vocal Melody"
-                engine_ver = VOCAL_ENGINE_VERSION
-            else:
-                stereo_44k, strict_band = extract_piano_audio_for_mode(
-                    raw_audio,
-                    mode,
-                    deps,
-                    work_dir=tmp_dir,
-                    job_id=job_id,
-                    dereverb=dereverb,
-                )
-
-                mid_path, lead_shift_ms = transcribe_piano_waveform(
-                    stereo_44k,
-                    tmp_dir,
-                    job_id=job_id,
-                    vocals_16k=None,
-                    strict_full_band=strict_band,
-                    quality=quality,
-                    src_sr=44100,
-                )
-                title_suffix = "Piano"
-                engine_ver = AI_ENGINE_VERSION
+                    mid_path, lead_shift_ms = transcribe_piano_waveform(
+                        stereo_44k,
+                        tmp_dir,
+                        job_id=job_id,
+                        vocals_16k=None,
+                        strict_full_band=strict_band,
+                        quality=quality,
+                        src_sr=44100,
+                    )
+                    title_suffix = "Piano"
+                    engine_ver = AI_ENGINE_VERSION
 
             midi_bytes = mid_path.read_bytes()
             yt_video_id = extract_youtube_video_id(url)
@@ -2666,11 +2713,24 @@ async def lifespan(_app: FastAPI):
         _NATIVE_SERVER_LOOP = None
 
 
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5004",
+    "http://127.0.0.1:5004",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+_extra_cors_origins = [
+    origin.strip()
+    for origin in os.environ.get("PIAMID_CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+_ALLOWED_CORS_ORIGINS = list(dict.fromkeys([*_DEFAULT_CORS_ORIGINS, *_extra_cors_origins]))
+
 app = FastAPI(title="PiaMid Precision AI Transcription Server", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_ALLOWED_CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -2726,6 +2786,8 @@ def start_youtube_job(req: YoutubeRequest):
                 if loaded:
                     meta, midi_bytes = loaded
                     with JOBS_LOCK:
+                        now = time.time()
+                        _prune_expired_jobs_locked(now)
                         JOBS[job_id] = {
                             "progress": 100,
                             "stage": "โหลดจากคลังเพลงทันที (ไม่ต้องแกะใหม่)!",
@@ -2737,10 +2799,14 @@ def start_youtube_job(req: YoutubeRequest):
                             "youtube_offset_ms": int(meta.get("youtube_offset_ms") or 0),
                             "cached": True,
                             "midi_bytes": midi_bytes,
+                            "created_at": now,
+                            "updated_at": now,
                         }
                     return {"job_id": job_id, "cached": True, "song_id": meta["id"]}
 
     with JOBS_LOCK:
+        now = time.time()
+        _prune_expired_jobs_locked(now)
         JOBS[job_id] = {
             "progress": 2,
             "stage": "เริ่มต้นการทำงาน...",
@@ -2750,6 +2816,8 @@ def start_youtube_job(req: YoutubeRequest):
             "song_id": None,
             "cached": False,
             "midi_bytes": None,
+            "created_at": now,
+            "updated_at": now,
         }
 
     t = threading.Thread(
@@ -2764,6 +2832,7 @@ def start_youtube_job(req: YoutubeRequest):
 @app.get("/transcribe/status/{job_id}")
 def get_job_status(job_id: str):
     with JOBS_LOCK:
+        _prune_expired_jobs_locked()
         job = JOBS.get(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="ไม่พบ Job")
@@ -2781,6 +2850,7 @@ def get_job_status(job_id: str):
 @app.get("/transcribe/result/{job_id}")
 def get_job_result(job_id: str):
     with JOBS_LOCK:
+        _prune_expired_jobs_locked()
         job = JOBS.pop(job_id, None)
         if not job or not job.get("midi_bytes"):
             raise HTTPException(status_code=404, detail="ไม่พบผลลัพธ์ MIDI")
@@ -2842,7 +2912,7 @@ async def library_upload_song(
     source_type: Literal["upload", "harmony_export"] = Form(default="upload"),
     detected_key: str | None = Form(default=None),
 ):
-    midi_bytes = await file.read()
+    midi_bytes = await _read_upload_bounded(file, _MIDI_UPLOAD_MAX_BYTES, "ไฟล์ MIDI")
     if len(midi_bytes) < 14 or not midi_bytes.startswith(b"MThd"):
         raise HTTPException(status_code=400, detail="ไฟล์ไม่ใช่ MIDI (.mid) ที่ถูกต้อง")
     db = get_library_db()
@@ -2935,40 +3005,45 @@ async def transcribe_audio(
     dereverb: DereverbMode = "auto",
 ):
     deps = check_dependencies()
+    audio_bytes = await _read_upload_bounded(file, _AUDIO_UPLOAD_MAX_BYTES, "ไฟล์เสียง")
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         suffix = Path(file.filename or "audio.wav").suffix or ".wav"
         raw_audio = tmp_dir / f"input{suffix}"
-        raw_audio.write_bytes(await file.read())
+        raw_audio.write_bytes(audio_bytes)
+
+        def _run_audio_transcription() -> tuple[bytes, str]:
+            with _GPU_JOB_SEM:
+                if mode == "vocal_melody":
+                    use_roformer = bool(deps.get("audio_separator", False))
+                    if use_roformer or deps["demucs"]:
+                        vocals_16k, full_mix_16k = separate_vocals_from_mix_gpu(
+                            raw_audio, work_dir=tmp_dir, use_roformer=use_roformer
+                        )
+                    else:
+                        direct_16k = decode_audio_ffmpeg(raw_audio, sr=16000, channels=1)
+                        vocals_16k, full_mix_16k = direct_16k, direct_16k
+                    mid_path, _offset_ms = transcribe_vocal_melody_waveform(
+                        vocals_16k, full_mix_16k, tmp_dir
+                    )
+                    label = "Vocal Melody"
+                else:
+                    stereo_44k, strict_band = extract_piano_audio_for_mode(
+                        raw_audio, mode, deps, work_dir=tmp_dir, dereverb=dereverb
+                    )
+                    mid_path, _offset_ms = transcribe_piano_waveform(
+                        stereo_44k,
+                        tmp_dir,
+                        vocals_16k=None,
+                        strict_full_band=strict_band,
+                        quality=quality,
+                        src_sr=44100,
+                    )
+                    label = "Piano"
+                return mid_path.read_bytes(), label
 
         try:
-            if mode == "vocal_melody":
-                use_roformer = bool(deps.get("audio_separator", False))
-                if use_roformer or deps["demucs"]:
-                    vocals_16k, full_mix_16k = separate_vocals_from_mix_gpu(
-                        raw_audio, work_dir=tmp_dir, use_roformer=use_roformer
-                    )
-                else:
-                    direct_16k = decode_audio_ffmpeg(raw_audio, sr=16000, channels=1)
-                    vocals_16k, full_mix_16k = direct_16k, direct_16k
-                mid_path, _offset_ms = transcribe_vocal_melody_waveform(
-                    vocals_16k, full_mix_16k, tmp_dir
-                )
-                suffix_label = "Vocal Melody"
-            else:
-                stereo_44k, strict_band = extract_piano_audio_for_mode(
-                    raw_audio, mode, deps, work_dir=tmp_dir, dereverb=dereverb
-                )
-                mid_path, _offset_ms = transcribe_piano_waveform(
-                    stereo_44k,
-                    tmp_dir,
-                    vocals_16k=None,
-                    strict_full_band=strict_band,
-                    quality=quality,
-                    src_sr=44100,
-                )
-                suffix_label = "Piano"
-            midi_bytes = mid_path.read_bytes()
+            midi_bytes, suffix_label = await asyncio.to_thread(_run_audio_transcription)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"แกะโน้ตไม่สำเร็จ: {exc}")
 
@@ -3066,7 +3141,7 @@ async def native_audio_upload_sf2(file: UploadFile = File(...)):
     SOUNDFONT_DIR.mkdir(parents=True, exist_ok=True)
     safe_name = re.sub(r"[^A-Za-z0-9._\- ]+", "_", orig_name).strip() or "piano.sf2"
     target_path = SOUNDFONT_DIR / safe_name
-    content = await file.read()
+    content = await _read_upload_bounded(file, _SF2_UPLOAD_MAX_BYTES, "ไฟล์ SoundFont")
     target_path.write_bytes(content)
     try:
         info = native_engine.load_sf2(target_path)
@@ -3078,8 +3153,11 @@ async def native_audio_upload_sf2(file: UploadFile = File(...)):
 
 @app.post("/native-audio/sfz/load")
 def native_audio_load_sfz(req: NativeSfzLoadRequest):
+    sfz_file = _validate_local_path(req.path, label="เส้นทางไฟล์ .sfz")
+    if not sfz_file.is_file() or sfz_file.suffix.lower() != ".sfz":
+        raise HTTPException(status_code=400, detail="ไม่พบไฟล์ .sfz หรือนามสกุลไม่ถูกต้อง")
     try:
-        info = native_engine.load_sfz(req.path)
+        info = native_engine.load_sfz(str(sfz_file))
         return {"sfz": info, "status": native_engine.get_status()}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"โหลดไฟล์ .sfz ไม่สำเร็จ: {exc}")
@@ -3104,14 +3182,25 @@ def native_audio_sfz_install_progress():
 
 @app.get("/native-audio/vst3/scan")
 def native_audio_scan_vst3(folder: str | None = Query(default=None)):
-    extra = [folder] if folder else None
+    extra: list[str] | None = None
+    if folder is not None:
+        if "\x00" in folder:
+            raise HTTPException(status_code=400, detail="โฟลเดอร์ VST3 ไม่ถูกต้อง")
+        if folder.strip():
+            scan_dir = Path(folder.strip())
+            if not scan_dir.is_dir():
+                raise HTTPException(status_code=400, detail="ไม่พบโฟลเดอร์ VST3 ที่ระบุ")
+            extra = [str(scan_dir)]
     return {"vst3_plugins": scan_installed_vst3_plugins(extra)}
 
 
 @app.post("/native-audio/vst3/load")
 def native_audio_load_vst3(req: NativeVst3LoadRequest):
+    vst3_path = _validate_local_path(req.path, label="เส้นทางปลั๊กอิน .vst3")
+    if not vst3_path.exists() or not (vst3_path.is_file() or vst3_path.is_dir()) or vst3_path.suffix.lower() != ".vst3":
+        raise HTTPException(status_code=400, detail="ไม่พบปลั๊กอิน .vst3 หรือนามสกุลไม่ถูกต้อง")
     try:
-        info = native_engine.load_vst3(req.path)
+        info = native_engine.load_vst3(str(vst3_path))
         return {"vst3": info, "status": native_engine.get_status()}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"โหลดปลั๊กอิน VST3 ไม่สำเร็จ: {exc}")

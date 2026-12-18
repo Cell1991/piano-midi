@@ -358,9 +358,13 @@ class StudioMasteringChain:
         self._conv: Any = None
         self._rebuild_chain()
 
+    @staticmethod
+    def is_available() -> bool:
+        return pb is not None
+
     @property
     def available(self) -> bool:
-        return pb is not None
+        return self.is_available()
 
     def _make_eq_board(self, prof: dict[str, Any]) -> Any:
         effects: list[Any] = [
@@ -462,7 +466,7 @@ class StudioMasteringChain:
             mon_ch = dry_ch * np.float32(0.94)
             jam_ch = mon_ch.copy()
 
-        # Mid/Side stereo soundboard width
+        # Mid/Side stereo soundboard width (applied to both Monitor and dry/wet Jam Send)
         width = float(prof["stereo_width"])
         if apply_voicing_eq and abs(width - 1.0) > 0.01:
             mid = 0.5 * (mon_ch[0] + mon_ch[1])
@@ -471,6 +475,11 @@ class StudioMasteringChain:
             mon_ch[1] = mid - side
             if jam_include_reverb:
                 jam_ch = mon_ch.copy()
+            else:
+                j_mid = 0.5 * (jam_ch[0] + jam_ch[1])
+                j_side = 0.5 * (jam_ch[0] - jam_ch[1]) * np.float32(width)
+                jam_ch[0] = j_mid + j_side
+                jam_ch[1] = j_mid - j_side
 
         # C++ 5-band Voicing EQ (keeps dry Jam Send un-reverbed when jam_include_reverb=False)
         if apply_voicing_eq and eq_board is not None:
@@ -480,12 +489,22 @@ class StudioMasteringChain:
             elif jam_eq_board is not None:
                 jam_ch = jam_eq_board(jam_ch, float(self._sr), buffer_size=frames, reset=False)
 
-        # Zero-lookahead C1 tanh studio soft ceiling (0.00% hard clipping up to +12 dBFS)
+        # Zero-lookahead warm harmonic sheen + C1 tanh studio soft ceiling (0.00% hard clipping up to +12 dBFS)
         knee = np.float32(0.84)
         headroom = np.float32(0.11)  # ceiling = 0.95
+        warm_drive = (
+            max(0.0, min(0.35, float(prof.get("warm_drive", 0.0))))
+            if apply_voicing_eq
+            else 0.0
+        )
+        warm_scale = np.float32(warm_drive * 0.045)
+        pi_f32 = np.float32(math.pi)
 
         def _soft_limit(buf: np.ndarray, vol: float) -> np.ndarray:
             u = buf * np.float32(makeup)
+            if warm_drive > 1e-4:
+                # Matches Web Audio createWarmStudioClipCurve: whisper-subtle zero-DC warmth below knee
+                u = u + warm_scale * np.sin(np.clip(u, np.float32(-1.0), np.float32(1.0)) * pi_f32)
             au = np.abs(u)
             over = au > knee
             if np.any(over):

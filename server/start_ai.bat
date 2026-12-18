@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0\.."
 echo ============================================
-echo  AetherKeys YouTube-to-MIDI AI Server (5404)
+echo  PiaMid Pro AI Transcription Server (5404)
 echo ============================================
 
 if not exist "server\.venv" (
@@ -11,7 +11,7 @@ if not exist "server\.venv" (
 
 call server\.venv\Scripts\activate.bat
 
-python -c "import basic_pitch, yt_dlp, fastapi, uvicorn" 2>nul
+python -c "import fastapi, uvicorn, yt_dlp, torch" 2>nul
 if errorlevel 1 (
   echo Installing AI transcription dependencies ^(first time only^)...
   pip install -r server\requirements.txt

@@ -1746,6 +1746,7 @@ export class AudioEngine {
       this.sustainPedal = false;
       this.updateWetGain();
     }
+    this.updateSympatheticBusGain();
     for (const note of Array.from(this.activeVoices.keys())) {
       this.forceStopVoice(note);
     }

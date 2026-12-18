@@ -1305,7 +1305,7 @@ class NativePianoEngine:
             "rtmidi_available": rtmidi is not None,
             "sfizz_available": SfizzPianoBackend.is_available(),
             "vst3_available": Vst3PianoBackend.is_available(),
-            "convolution_available": True if (StudioMasteringChain().available) else False,
+            "convolution_available": StudioMasteringChain.is_available(),
             "outputs": outputs,
             "default_monitor_id": default_monitor_id,
             "recommended_jam_id": recommended_jam_id,

@@ -109,30 +109,46 @@ export function buildHumanizedPlaybackVelocities(
   const base = new Float32Array(n);
   let jumpSum = 0;
   let largeJumps = 0;
-  let lowNotes = 0;
+  let phrasePairs = 0;
   for (let i = 0; i < n; i++) {
     const raw = Math.max(1, Math.min(127, notes[i].velocity || 72));
     const v = stats?.needsCalibration ? calibrateSongVelocity(raw, stats) : raw;
     base[i] = v;
-    if (v < 38) lowNotes++;
-    if (i > 0) {
-      const d = Math.abs(raw - Math.max(1, Math.min(127, notes[i - 1].velocity || 72)));
-      jumpSum += d;
-      if (d >= 26) largeJumps++;
+
+    // Detect erratic frame-to-frame AI velocity jumpiness within the same melodic phrase
+    // (skip simultaneous chord notes <=35ms and cross-hand/cross-register jumps so genuine
+    //  expressive human phrasing & soft pp passages are never misclassified as erratic AI)
+    const t0 = notes[i].startTimeMs;
+    const pitch = notes[i].note;
+    const track = notes[i].track;
+    for (let j = i - 1; j >= 0; j--) {
+      const dt = t0 - notes[j].startTimeMs;
+      if (dt > 450) break;
+      if (dt <= 35) continue;
+      if (notes[j].track === track || Math.abs(notes[j].note - pitch) <= 16) {
+        const prevRaw = Math.max(1, Math.min(127, notes[j].velocity || 72));
+        const d = Math.abs(raw - prevRaw);
+        jumpSum += d;
+        if (d >= 26) largeJumps++;
+        phrasePairs++;
+        break;
+      }
     }
   }
 
-  // Constant-velocity or ultra-clean narrow MIDI (e.g. sheet-export MIDI all vel=80) needs no smoothing
+  // Constant-velocity or ultra-clean narrow MIDI (e.g. sheet-export MIDI all vel=80 or quiet lullaby)
   const spread = stats?.spread ?? 0;
   if (n < 6 || spread < 12) {
     for (let i = 0; i < n; i++) {
-      out[i] = Math.max(36, Math.min(118, Math.round(base[i])));
+      out[i] = Math.max(1, Math.min(127, Math.round(base[i])));
     }
     return out;
   }
 
-  const erraticRatio = largeJumps / Math.max(1, n - 1);
-  const hasErraticAiDynamics = erraticRatio >= 0.08 || lowNotes / n >= 0.05 || jumpSum / Math.max(1, n - 1) >= 12;
+  const erraticRatio = phrasePairs > 0 ? largeJumps / phrasePairs : 0;
+  const avgPhraseJump = phrasePairs > 0 ? jumpSum / phrasePairs : 0;
+  const hasErraticAiDynamics = erraticRatio >= 0.08 || avgPhraseJump >= 12;
+  const shouldLiftAiFloor = hasErraticAiDynamics || Boolean(stats?.needsCalibration);
 
   // Step 1: Same-register local phrase contour outlier damping (±450ms melodic window)
   const smoothed = new Float32Array(n);
@@ -184,8 +200,18 @@ export function buildHumanizedPlaybackVelocities(
     }
   }
 
-  // Step 2: Pianist melodic voicing + realistic musical concert range (42..114)
-  // Soft notes remain warm & intimate (~42-54), singing melodies sit clearly (~68-92), climaxes reach ~114.
+  // Step 2: Pianist melodic voicing & AI whisper-floor protection
+  // Authentic expressive human/studio tracks preserve genuine ppp/pp dynamics verbatim;
+  // erratic/compressed AI transcriptions receive smooth upward floor protection (42..58)
+  // so noisy single-note dropoffs stay warm & audible instead of vanishing.
+  if (!shouldLiftAiFloor) {
+    for (let i = 0; i < n; i++) {
+      out[i] = Math.max(1, Math.min(127, Math.round(smoothed[i])));
+    }
+    return out;
+  }
+
+  // Soft AI notes remain warm & intimate (~42-54), singing melodies sit clearly (~68-92), climaxes reach ~114.
   for (let i = 0; i < n; i++) {
     const cur = notes[i];
     const t0 = cur.startTimeMs;
