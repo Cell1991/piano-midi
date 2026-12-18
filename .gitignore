@@ -8,3 +8,5 @@ server/.venv/
 __pycache__/
 *.pyc
 *.pdf
+playwright-report/
+test-results/
