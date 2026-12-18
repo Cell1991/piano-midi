@@ -66,6 +66,12 @@ import {
   YoutubeTranscribeMode,
   transcribeYoutubeUrl,
 } from './engine/YoutubeTranscriber';
+import { EngineProvider, EngineContextValue } from './context/EngineContext';
+import {
+  StudioSettingsProvider,
+  StudioSettingsContextValue,
+} from './context/StudioSettingsContext';
+import { AudioMidiProvider, AudioMidiContextValue } from './context/AudioMidiContext';
 
 const SheetMusicPanel = lazy(() =>
   import('./components/SheetMusicPanel').then((m) => ({ default: m.SheetMusicPanel }))
@@ -1306,22 +1312,94 @@ export function App() {
     }
   };
 
-  const toggleAudio = () => {
-    const next = !audioEnabled;
-    setAudioEnabled(next);
-    audioEngine.setEnabled(next);
-    if (next) unlockAudio();
-  };
+  const toggleAudio = useCallback(() => {
+    setAudioEnabled((prev) => {
+      const next = !prev;
+      audioEngine.setEnabled(next);
+      if (next) unlockAudio();
+      return next;
+    });
+  }, [audioEngine, unlockAudio]);
 
-  const handlePresetChange = (preset: SoundPreset) => {
-    setSoundPreset(preset);
-    audioEngine.setPreset(preset);
-  };
+  const handlePresetChange = useCallback(
+    (preset: SoundPreset) => {
+      unlockAudio();
+      setSoundPreset(preset);
+      audioEngine.setPreset(preset);
+    },
+    [audioEngine, unlockAudio]
+  );
 
-  const handleVolumeChange = (v: number) => {
-    setVolume(v);
-    audioEngine.setVolume(v);
-  };
+  const handleVolumeChange = useCallback(
+    (v: number) => {
+      setVolume(v);
+      audioEngine.setVolume(v);
+    },
+    [audioEngine]
+  );
+
+  const handlePanic = useCallback(() => {
+    midiEngine.panic();
+    audioEngine.stopAll();
+    void nativeBridge.panic();
+  }, [midiEngine, audioEngine, nativeBridge]);
+
+  const handleEnterZenMode = useCallback(() => {
+    navigateTo('play');
+    setSettings((prev) => ({ ...prev, zenMode: true }));
+  }, [navigateTo]);
+
+  const handleToggleKeyboardPlay = useCallback(() => {
+    setKeyboardPlayEnabled((v) => !v);
+  }, []);
+
+  const handleSympatheticResonanceChange = useCallback(
+    (depth: number) => {
+      unlockAudio();
+      setSympatheticResonance(depth);
+    },
+    [unlockAudio]
+  );
+
+  const handleImportSf2Click = useCallback(() => {
+    sf2InputRef.current?.click();
+  }, []);
+
+  const handleSelectSf2Preset = useCallback(
+    (idx: number) => {
+      audioEngine.setSoundFontPreset(idx);
+      handlePresetChange('sf2');
+    },
+    [audioEngine, handlePresetChange]
+  );
+
+  const handleAudioLatencyModeChange = useCallback(
+    (m: AudioLatencyMode) => {
+      setAudioLatencyMode(m);
+      audioEngine.setLatencyMode(m);
+    },
+    [audioEngine]
+  );
+
+  const handleOpenNativeStudio = useCallback(() => {
+    navigateTo('audio');
+  }, [navigateTo]);
+
+  const handleSelectInput = useCallback(
+    (id: string) => {
+      setSelectedDevice(id);
+      midiEngine.setSelectedDevice(id);
+    },
+    [midiEngine]
+  );
+
+  const handleSelectOutput = useCallback(
+    (id: string) => {
+      setSelectedOutput(id);
+      midiEngine.setSelectedOutput(id);
+    },
+    [midiEngine]
+  );
 
   const auditionTimerRef = useRef<number | null>(null);
   const auditionNotesRef = useRef<number[]>([]);
@@ -1373,10 +1451,123 @@ export function App() {
     [midiPlayer, unlockAudio, navigateTo]
   );
 
+  const engineContextValue = useMemo<EngineContextValue>(
+    () => ({
+      midiEngine,
+      audioEngine,
+      nativeBridge,
+      metronome,
+      unlockAudio,
+      onAuditionChord: handleAuditionChord,
+      onPanic: handlePanic,
+    }),
+    [midiEngine, audioEngine, nativeBridge, metronome, unlockAudio, handleAuditionChord, handlePanic]
+  );
+
+  const studioSettingsContextValue = useMemo<StudioSettingsContextValue>(
+    () => ({
+      settings,
+      setSettings,
+      onResetDefaults: handleResetDefaults,
+      onEnterZenMode: handleEnterZenMode,
+      keyboardPlayEnabled,
+      onToggleKeyboardPlay: handleToggleKeyboardPlay,
+      keyboardOctaveShift,
+    }),
+    [
+      settings,
+      handleResetDefaults,
+      handleEnterZenMode,
+      keyboardPlayEnabled,
+      handleToggleKeyboardPlay,
+      keyboardOctaveShift,
+    ]
+  );
+
+  const audioMidiContextValue = useMemo<AudioMidiContextValue>(
+    () => ({
+      soundPreset,
+      onPresetChange: handlePresetChange,
+      pianoVoicing,
+      onPianoVoicingChange: handlePianoVoicingChange,
+      acousticSpace,
+      onAcousticSpaceChange: handleAcousticSpaceChange,
+      sympatheticResonance,
+      onSympatheticResonanceChange: handleSympatheticResonanceChange,
+      sampleStatus,
+      audioEnabled,
+      onToggleAudio: toggleAudio,
+      volume,
+      onVolumeChange: handleVolumeChange,
+      reverbMix,
+      onReverbChange: handleReverbChange,
+      sf2Info,
+      sf2Loading,
+      sf2Error,
+      onImportSf2Click: handleImportSf2Click,
+      onSelectSf2Preset: handleSelectSf2Preset,
+      audioLatencyMode,
+      onAudioLatencyModeChange: handleAudioLatencyModeChange,
+      latencyMs,
+      audioLatencyMs,
+      trimSavedMs,
+      nativeStatus,
+      onOpenNativeStudio: handleOpenNativeStudio,
+      midiSupported,
+      midiError: midiError ?? null,
+      inputDevices: devices,
+      selectedInput: selectedDevice,
+      onSelectInput: handleSelectInput,
+      outputDevices,
+      selectedOutput,
+      onSelectOutput: handleSelectOutput,
+    }),
+    [
+      soundPreset,
+      handlePresetChange,
+      pianoVoicing,
+      handlePianoVoicingChange,
+      acousticSpace,
+      handleAcousticSpaceChange,
+      sympatheticResonance,
+      handleSympatheticResonanceChange,
+      sampleStatus,
+      audioEnabled,
+      toggleAudio,
+      volume,
+      handleVolumeChange,
+      reverbMix,
+      handleReverbChange,
+      sf2Info,
+      sf2Loading,
+      sf2Error,
+      handleImportSf2Click,
+      handleSelectSf2Preset,
+      audioLatencyMode,
+      handleAudioLatencyModeChange,
+      latencyMs,
+      audioLatencyMs,
+      trimSavedMs,
+      nativeStatus,
+      handleOpenNativeStudio,
+      midiSupported,
+      midiError,
+      devices,
+      selectedDevice,
+      handleSelectInput,
+      outputDevices,
+      selectedOutput,
+      handleSelectOutput,
+    ]
+  );
+
   const isStage = activePage === 'play';
 
   return (
     <MotionConfig reducedMotion="user">
+    <EngineProvider value={engineContextValue}>
+    <StudioSettingsProvider value={studioSettingsContextValue}>
+    <AudioMidiProvider value={audioMidiContextValue}>
     <div
       className="relative h-screen w-screen overflow-hidden bg-[#09090B] text-zinc-100"
       onDragOver={(e) => e.preventDefault()}
@@ -1854,79 +2045,7 @@ export function App() {
       ===================================================================== */}
       {!settings.zenMode && activePage === 'studio' && (
         <Suspense fallback={<PageLoadingFallback />}>
-          <StudioPage
-            midiEngine={midiEngine}
-            onUnlockAudio={unlockAudio}
-            settings={settings}
-            onChangeSettings={setSettings}
-            onResetDefaults={handleResetDefaults}
-            onEnterZenMode={() => {
-              navigateTo('play');
-              setSettings((prev) => ({ ...prev, zenMode: true }));
-            }}
-            soundPreset={soundPreset}
-            onPresetChange={(p) => {
-              unlockAudio();
-              handlePresetChange(p);
-            }}
-            pianoVoicing={pianoVoicing}
-            onPianoVoicingChange={handlePianoVoicingChange}
-            acousticSpace={acousticSpace}
-            onAcousticSpaceChange={handleAcousticSpaceChange}
-            sympatheticResonance={sympatheticResonance}
-            onSympatheticResonanceChange={(depth) => {
-              unlockAudio();
-              setSympatheticResonance(depth);
-            }}
-            sampleStatus={sampleStatus}
-            audioEnabled={audioEnabled}
-            onToggleAudio={toggleAudio}
-            volume={volume}
-            onVolumeChange={handleVolumeChange}
-            reverbMix={reverbMix}
-            onReverbChange={handleReverbChange}
-            sf2Info={sf2Info}
-            sf2Loading={sf2Loading}
-            sf2Error={sf2Error}
-            onImportSf2Click={() => sf2InputRef.current?.click()}
-            onSelectSf2Preset={(idx) => {
-              audioEngine.setSoundFontPreset(idx);
-              handlePresetChange('sf2');
-            }}
-            onAuditionChord={handleAuditionChord}
-            audioLatencyMode={audioLatencyMode}
-            onAudioLatencyModeChange={(m) => {
-              setAudioLatencyMode(m);
-              audioEngine.setLatencyMode(m);
-            }}
-            latencyMs={latencyMs}
-            audioLatencyMs={audioLatencyMs}
-            trimSavedMs={trimSavedMs}
-            nativeStatus={nativeStatus}
-            onOpenNativeStudio={() => navigateTo('audio')}
-            midiSupported={midiSupported}
-            midiError={midiError ?? null}
-            inputDevices={devices}
-            selectedInput={selectedDevice}
-            onSelectInput={(id) => {
-              setSelectedDevice(id);
-              midiEngine.setSelectedDevice(id);
-            }}
-            outputDevices={outputDevices}
-            selectedOutput={selectedOutput}
-            onSelectOutput={(id) => {
-              setSelectedOutput(id);
-              midiEngine.setSelectedOutput(id);
-            }}
-            onPanic={() => {
-              midiEngine.panic();
-              audioEngine.stopAll();
-              void nativeBridge.panic();
-            }}
-            keyboardPlayEnabled={keyboardPlayEnabled}
-            onToggleKeyboardPlay={() => setKeyboardPlayEnabled((v) => !v)}
-            keyboardOctaveShift={keyboardOctaveShift}
-          />
+          <StudioPage />
         </Suspense>
       )}
 
@@ -1957,6 +2076,9 @@ export function App() {
         onStateChange={setPitchPianoState}
       />
     </div>
+    </AudioMidiProvider>
+    </StudioSettingsProvider>
+    </EngineProvider>
     </MotionConfig>
   );
 }

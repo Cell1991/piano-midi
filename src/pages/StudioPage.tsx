@@ -16,15 +16,11 @@ import {
   UploadSimple,
 } from '@phosphor-icons/react';
 import { PRESET_THEMES } from '../engine/themes';
-import { AudioLatencyMode, SampleLoadStatus, SoundFontInfo } from '../engine/AudioEngine';
-import { NativeAudioStatus } from '../engine/NativeAudioBridge';
-import { MidiEngine } from '../engine/MidiEngine';
 import {
   AcousticSpace,
   EffectStyle,
   KEY_RANGES,
   KeyRangePreset,
-  MidiDeviceInfo,
   PianoVoicing,
   SoundPreset,
   VisualizerSettings,
@@ -34,57 +30,9 @@ import { ACOUSTIC_SPACES, PIANO_VOICINGS } from '../engine/StudioAcousticDSP';
 import { GallerySlider, GallerySwitch } from '../components/ui/StudioControls';
 import { GallerySelect } from '../components/GallerySelect';
 import { StudioStagePreview } from '../components/StudioStagePreview';
-
-interface StudioPageProps {
-  midiEngine: MidiEngine;
-  onUnlockAudio: () => void;
-  settings: VisualizerSettings;
-  onChangeSettings: (next: VisualizerSettings) => void;
-  onResetDefaults?: () => void;
-  onEnterZenMode?: () => void;
-  // Sound Engine
-  soundPreset: SoundPreset;
-  onPresetChange: (preset: SoundPreset) => void;
-  pianoVoicing: PianoVoicing;
-  onPianoVoicingChange: (voicing: PianoVoicing) => void;
-  acousticSpace: AcousticSpace;
-  onAcousticSpaceChange: (space: AcousticSpace) => void;
-  sympatheticResonance: number;
-  onSympatheticResonanceChange: (depth: number) => void;
-  sampleStatus: SampleLoadStatus;
-  audioEnabled?: boolean;
-  onToggleAudio?: () => void;
-  volume: number;
-  onVolumeChange: (v: number) => void;
-  reverbMix: number;
-  onReverbChange: (mix: number) => void;
-  sf2Info: SoundFontInfo | null;
-  sf2Loading: boolean;
-  sf2Error: string | null;
-  onImportSf2Click: () => void;
-  onSelectSf2Preset: (presetIndex: number) => void;
-  onAuditionChord: (midiNotes: number[], durationMs?: number) => void;
-  audioLatencyMode: AudioLatencyMode;
-  onAudioLatencyModeChange: (mode: AudioLatencyMode) => void;
-  latencyMs: number | null;
-  audioLatencyMs: number | null;
-  trimSavedMs: number;
-  nativeStatus: NativeAudioStatus | null;
-  onOpenNativeStudio: () => void;
-  // MIDI I/O & Computer Keyboard
-  midiSupported: boolean;
-  midiError: string | null;
-  inputDevices: MidiDeviceInfo[];
-  selectedInput: string;
-  onSelectInput: (id: string) => void;
-  outputDevices: MidiDeviceInfo[];
-  selectedOutput: string;
-  onSelectOutput: (id: string) => void;
-  onPanic: () => void;
-  keyboardPlayEnabled: boolean;
-  onToggleKeyboardPlay: () => void;
-  keyboardOctaveShift: number;
-}
+import { useEngines } from '../context/EngineContext';
+import { useStudioSettings } from '../context/StudioSettingsContext';
+import { useAudioMidi } from '../context/AudioMidiContext';
 
 const EFFECT_STYLES: { id: EffectStyle; label: string; desc: string }[] = [
   { id: 'minimal', label: 'Minimal', desc: 'Clean' },
@@ -120,12 +68,16 @@ const SPACE_ORDER: AcousticSpace[] = [
  * Full-Bleed 3-Pane Studio Workbench with a compact 16:9 Live Stage Monitor
  * in the center, surrounded cleanly on Left, Bottom, and Right by all modifiers.
  */
-export const StudioPage: React.FC<StudioPageProps> = React.memo(
-  ({
-    midiEngine,
-    onUnlockAudio,
+export const StudioPage: React.FC = React.memo(() => {
+  const { midiEngine, unlockAudio: onUnlockAudio, onAuditionChord, onPanic } = useEngines();
+  const {
     settings,
-    onChangeSettings,
+    setSettings: onChangeSettings,
+    keyboardPlayEnabled,
+    onToggleKeyboardPlay,
+    keyboardOctaveShift,
+  } = useStudioSettings();
+  const {
     soundPreset,
     onPresetChange,
     pianoVoicing,
@@ -144,7 +96,6 @@ export const StudioPage: React.FC<StudioPageProps> = React.memo(
     sf2Error,
     onImportSf2Click,
     onSelectSf2Preset,
-    onAuditionChord,
     audioLatencyMode,
     onAudioLatencyModeChange,
     latencyMs,
@@ -160,13 +111,10 @@ export const StudioPage: React.FC<StudioPageProps> = React.memo(
     outputDevices,
     selectedOutput,
     onSelectOutput,
-    onPanic,
-    keyboardPlayEnabled,
-    onToggleKeyboardPlay,
-    keyboardOctaveShift,
-  }) => {
-    const [demoPlaying, setDemoPlaying] = useState(true);
-    const [demoSoundEnabled, setDemoSoundEnabled] = useState(false);
+  } = useAudioMidi();
+
+  const [demoPlaying, setDemoPlaying] = useState(true);
+  const [demoSoundEnabled, setDemoSoundEnabled] = useState(false);
 
     const updateThemeField = (field: keyof VisualizerTheme, value: string | boolean) => {
       onChangeSettings({
@@ -897,6 +845,5 @@ export const StudioPage: React.FC<StudioPageProps> = React.memo(
         </aside>
       </div>
     );
-  }
-);
+});
 StudioPage.displayName = 'StudioPage';
