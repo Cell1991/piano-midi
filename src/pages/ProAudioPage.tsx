@@ -90,6 +90,7 @@ export const ProAudioPage: React.FC<ProAudioPageProps> = React.memo(
     const [sfzLibraries, setSfzLibraries] = useState<NativeSfzLibraryItem[]>([]);
     const [vst3Plugins, setVst3Plugins] = useState<NativeVst3PluginItem[]>([]);
     const [sfzInstall, setSfzInstall] = useState<NativeSfzInstallProgress | null>(null);
+    const [vst3ParamOverrides, setVst3ParamOverrides] = useState<Record<string, number>>({});
 
     const sf2FileRef = useRef<HTMLInputElement | null>(null);
     const initializedRef = useRef(false);
@@ -166,6 +167,10 @@ export const ProAudioPage: React.FC<ProAudioPageProps> = React.memo(
       void refreshDevices();
     }, [refreshDevices]);
 
+    useEffect(() => {
+      setVst3ParamOverrides({});
+    }, [status?.vst3_path]);
+
     // Poll SFZ download/install progress while active
     useEffect(() => {
       if (!sfzInstall?.active) return;
@@ -195,6 +200,8 @@ export const ProAudioPage: React.FC<ProAudioPageProps> = React.memo(
     }, [sfzInstall?.active, bridge, status?.running]);
 
     const isRunning = Boolean(status?.running);
+    const activePreset = isRunning && status ? status.preset : preset;
+    const maxVoices = activePreset === 'sfz' ? 256 : activePreset === 'vst3' ? null : 96;
     const outputs = devicesData?.outputs ?? [];
     const hasVirtualCable = outputs.some((d) => d.is_virtual_jam);
 
@@ -321,6 +328,15 @@ export const ProAudioPage: React.FC<ProAudioPageProps> = React.memo(
         void bridge.updateParams(patch);
       }
     };
+
+    const handleVst3ParamChange = useCallback(
+      (name: string, value: number) => {
+        const clamped = Math.max(0, Math.min(1, value));
+        setVst3ParamOverrides((prev) => ({ ...prev, [name]: clamped }));
+        void bridge.setVst3Param(name, clamped);
+      },
+      [bridge]
+    );
 
     const handleUploadSf2 = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
@@ -521,7 +537,9 @@ export const ProAudioPage: React.FC<ProAudioPageProps> = React.memo(
                           Voices
                         </div>
                         <div className="mt-0.5 font-mono text-[13.5px] font-semibold text-[#161614]">
-                          {status.active_voices} / 96
+                          {maxVoices !== null
+                            ? `${status.active_voices} / ${maxVoices}`
+                            : `${status.active_voices} (VST3)`}
                         </div>
                       </div>
                     </div>
@@ -548,7 +566,7 @@ export const ProAudioPage: React.FC<ProAudioPageProps> = React.memo(
                           Polyphony
                         </div>
                         <div className="mt-0.5 font-mono text-[13px] font-semibold text-[#161614]">
-                          96 Voices
+                          {maxVoices !== null ? `${maxVoices} Voices` : 'Plugin (VST3)'}
                         </div>
                       </div>
                       <div className="px-3.5">
@@ -1047,6 +1065,58 @@ export const ProAudioPage: React.FC<ProAudioPageProps> = React.memo(
                             Load VST3
                           </button>
                         </div>
+
+                        {status?.preset === 'vst3' && (status?.vst3_params?.length ?? 0) > 0 && (
+                          <div className="space-y-3 border-t border-black/[0.07] pt-3.5">
+                            <div className="flex items-center justify-between">
+                              <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.09em] text-[#787670]">
+                                VST3 Plugin Parameters
+                              </span>
+                              <span className="rounded-full bg-[#F3F2EE] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#5A5853] ring-1 ring-inset ring-black/[0.06]">
+                                {status.vst3_params!.filter((p) => typeof p.value === 'number' && Number.isFinite(p.value)).length}
+                              </span>
+                            </div>
+                            <div className="gallery-scroll max-h-[260px] space-y-3.5 overflow-y-auto pr-1">
+                              {status.vst3_params!
+                                .filter(
+                                  (param): param is typeof param & { value: number } =>
+                                    typeof param.value === 'number' && Number.isFinite(param.value)
+                                )
+                                .map((param) => {
+                                  const override = vst3ParamOverrides[param.name];
+                                  const rawVal = override !== undefined ? override : param.value;
+                                  const clampedVal = Math.max(0, Math.min(1, rawVal));
+                                  const isOptimistic =
+                                    override !== undefined && Math.abs(override - param.value) > 0.005;
+                                  const displayText =
+                                    !isOptimistic && param.display
+                                      ? param.display
+                                      : `${Math.round(clampedVal * 100)}%`;
+
+                                  return (
+                                    <div key={param.name} className="space-y-1.5">
+                                      <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                                        <span className="truncate font-medium text-[#4A4945]">
+                                          {param.name.replace(/_/g, ' ')}
+                                        </span>
+                                        <span className="shrink-0 font-mono text-[12px] font-semibold text-[#161614]">
+                                          {displayText}
+                                        </span>
+                                      </div>
+                                      <GallerySlider
+                                        min={0}
+                                        max={1}
+                                        step={0.01}
+                                        value={clampedVal}
+                                        onValueChange={(v) => handleVst3ParamChange(param.name, v)}
+                                        ariaLabel={param.name}
+                                      />
+                                    </div>
+                                  );
+                                })}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 

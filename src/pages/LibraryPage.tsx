@@ -7,7 +7,6 @@ import {
   MagnifyingGlass,
   MusicNote,
   Play,
-  Sparkle,
   UploadSimple,
   X,
   YoutubeLogo,
@@ -42,7 +41,7 @@ interface LibraryPageProps {
 /**
  * Full-screen 2-column Repertoire & AI Transcription Workspace:
  *  - Left Pane: Import Zone (YouTube AI Transcription + .mid Upload + Active Stage Status)
- *  - Right Pane: Full-height Saved Song Library with Search & Source Filters (All / YouTube / .mid / Harmony)
+ *  - Right Pane: Full-height Saved Song Library with Search & Source Filters (All / YouTube / .mid)
  */
 export const LibraryPage: React.FC<LibraryPageProps> = React.memo(
   ({
@@ -73,7 +72,6 @@ export const LibraryPage: React.FC<LibraryPageProps> = React.memo(
       { id: 'all', label: 'All Songs' },
       { id: 'youtube', label: 'YouTube AI', icon: <YoutubeLogo size={14} weight="fill" className="text-[#DC2626]" /> },
       { id: 'upload', label: '.mid File', icon: <FileAudio size={14} weight="regular" className="text-[#52514C]" /> },
-      { id: 'harmony_export', label: 'Harmony', icon: <Sparkle size={13} weight="fill" className="text-[#9A5B13]" /> },
     ];
 
     return (

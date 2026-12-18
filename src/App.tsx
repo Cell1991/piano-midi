@@ -1590,7 +1590,8 @@ export function App() {
                 type="button"
                 onClick={() => navigateTo('audio')}
                 aria-current={activePage === 'audio' ? 'page' : undefined}
-                className={`hidden shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium transition md:flex ${
+                aria-label="Pro Audio"
+                className={`flex shrink-0 whitespace-nowrap items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-[12px] font-medium transition md:px-3 ${
                   activePage === 'audio'
                     ? 'bg-[#161614] text-white shadow-[0_1px_3px_rgba(22,22,20,0.22)]'
                     : nativeStatus?.running
@@ -1604,15 +1605,22 @@ export function App() {
                 title="Pro Audio Low-Latency Engine (< 5ms) & SonoBus / Jamulus Jam Routing"
               >
                 {nativeStatus?.running ? (
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      nativeStatus.jam_active ? 'bg-sky-400' : 'bg-emerald-500'
-                    }`}
-                  />
+                  <>
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        nativeStatus.jam_active ? 'bg-sky-400' : 'bg-emerald-500'
+                      }`}
+                    />
+                    <Broadcast
+                      size={14}
+                      weight={activePage === 'audio' ? 'fill' : 'regular'}
+                      className="md:hidden"
+                    />
+                  </>
                 ) : (
                   <Broadcast size={14} weight={activePage === 'audio' ? 'fill' : 'regular'} />
                 )}
-                <span className="font-mono">
+                <span className="hidden font-mono md:inline">
                   {nativeStatus?.running
                     ? nativeStatus.jam_active
                       ? `JAM ${nativeStatus.monitor_latency_ms.toFixed(1)}ms`

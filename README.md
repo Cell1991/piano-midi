@@ -8,19 +8,19 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/React_19-TypeScript_5.7-232227?style=flat-square&logo=react&logoColor=D8A35D&labelColor=0B0B0D" alt="React 19 & TypeScript 5.7" />
-  <img src="https://img.shields.io/badge/Audio_Bus-48kHz_0.00%25_Clip-9A7039?style=flat-square&labelColor=0B0B0D" alt="48kHz 0.00% Clipping Audio Bus" />
-  <img src="https://img.shields.io/badge/VexFlow-5.11_Behind_Bars-232227?style=flat-square&labelColor=0B0B0D" alt="VexFlow 5 Engraving" />
-  <img src="https://img.shields.io/badge/FastAPI-PyTorch_CUDA_TF32-232227?style=flat-square&logo=pytorch&logoColor=D8A35D&labelColor=0B0B0D" alt="FastAPI & PyTorch CUDA" />
+  <img src="https://img.shields.io/badge/Audio_Bus-Web_Audio_%2B_Native_Pro-9A7039?style=flat-square&labelColor=0B0B0D" alt="Web Audio + Native Pro Audio" />
+  <img src="https://img.shields.io/badge/VexFlow-5.11_SMuFL_Bravura-232227?style=flat-square&labelColor=0B0B0D" alt="VexFlow 5.11 SMuFL Bravura Engraving" />
+  <img src="https://img.shields.io/badge/AI_v6-BS--RoFormer_%2B_Transkun_V2-232227?style=flat-square&logo=pytorch&logoColor=D8A35D&labelColor=0B0B0D" alt="AI v6 BS-RoFormer + Transkun V2" />
   <img src="https://img.shields.io/badge/SQLite-WAL_%2B_FTS5-232227?style=flat-square&logo=sqlite&logoColor=D8A35D&labelColor=0B0B0D" alt="SQLite WAL & FTS5" />
-  <img src="https://img.shields.io/badge/Tests-33_Vitest_%2B_SQLite-2E5A44?style=flat-square&logo=vitest&logoColor=EFECE6&labelColor=0B0B0D" alt="Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-47_Vitest_%2B_3_Python_Suites-2E5A44?style=flat-square&logo=vitest&logoColor=EFECE6&labelColor=0B0B0D" alt="47 Vitest + 3 Python Suites" />
 </p>
 
 <p align="center">
-  <a href="#1-acoustic--dsp-audio-engine">Audio DSP</a> &nbsp;·&nbsp;
-  <a href="#2-gpu-neural-transcription-crnn-v5">Neural AI</a> &nbsp;·&nbsp;
-  <a href="#3-concert-score-engraving-behind-bars">Score Engraving</a> &nbsp;·&nbsp;
-  <a href="#4-60-fps-visualizer-web-midi--youtube-sync">Canvas &amp; Sync</a> &nbsp;·&nbsp;
-  <a href="#5-harmony-atlas--sqlite-song-vault">Harmony &amp; Vault</a> &nbsp;·&nbsp;
+  <a href="#1-six-page-atelier-workspace">6-Page Workspace</a> &nbsp;·&nbsp;
+  <a href="#2-acoustic-web-audio--3-tier-native-pro-audio-engine">Audio &amp; Pro DSP</a> &nbsp;·&nbsp;
+  <a href="#3-gpu-neural-transcription-ai-v6">AI v6 Pipeline</a> &nbsp;·&nbsp;
+  <a href="#4-concert-score-engraving-behind-bars--smufl">Score Engraving</a> &nbsp;·&nbsp;
+  <a href="#5-conservatory-practice-notation-manual--song-vault">Practice &amp; Vault</a> &nbsp;·&nbsp;
   <a href="#6-quick-start--gpu-setup">Quick Start</a> &nbsp;·&nbsp;
   <a href="#7-technical-reference">Reference</a>
 </p>
@@ -29,11 +29,26 @@
 
 ---
 
-**PiaMid — Piano Atelier** is a browser-native concert piano workstation paired with a local CUDA transcription server. Rather than relying on basic Web Audio oscillators or naive MIDI quantization, every subsystem—from its 12-stage zero-clipping mastering bus and zero-copy `.sf2` parser to its 75%-overlapping CRNN inference pipeline and *Behind Bars* engraving quantizer—is engineered for studio acoustic fidelity and effortless daily practice.
+**PiaMid — Piano Atelier (v6)** is a browser-native concert piano workstation paired with a local CUDA AI transcription & low-latency Native Pro Audio server (`:5404`). Across 6 persistent hash-routed workspaces, it combines a 12-stage zero-clipping Web Audio engine, a 3-tier Native Pro Audio server (`Yamaha C5` / `SF2` / `libsfizz SFZ` / `JUCE VST3` + `SonoBus`/`Jamulus` dual-stream routing), an AI v6 transcription ensemble (`BS-RoFormer` / `HTDemucs` + `Transkun V2` + `CRNN` + `Viterbi DP` + `Beat This!` GPU + `FCPE` vocal melody), and *Behind Bars* SMuFL concert engraving.
 
 ---
 
-## 1. Acoustic & DSP Audio Engine
+## 1. Six-Page Atelier Workspace
+
+Managed by [`src/pages/router.ts`](src/pages/router.ts) and orchestrated in [`src/App.tsx`](src/App.tsx), keeping `AudioEngine`, `MidiEngine`, `MidiPlayer`, `NativeAudioBridge`, and active transcriptions alive across page transitions:
+
+| Page | Hash Route | Primary Module | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Play** | `#/` | [`VisualizerCanvas.tsx`](src/components/VisualizerCanvas.tsx), [`SheetMusicPanel.tsx`](src/components/SheetMusicPanel.tsx), [`FloatingYoutubePlayer.tsx`](src/components/FloatingYoutubePlayer.tsx) | 60 FPS pooled waterfall visualizer, live Web MIDI & QWERTY play, synced YouTube 3-way mixer, Zen Mode, and dockable grand staff score. |
+| **Library** | `#/library` | [`LibraryPage.tsx`](src/pages/LibraryPage.tsx), [`SongLibrarySection.tsx`](src/components/SongLibrarySection.tsx) | Local SQLite WAL + FTS5 Song Vault, YouTube AI v6 transcription launcher, `.mid` upload, tags, soft-delete trash, and practice bookmarks. |
+| **Practice** | `#/practice` | [`PracticePage.tsx`](src/pages/PracticePage.tsx), [`PianoNotionEngine.ts`](src/engine/PianoNotionEngine.ts) | *Piano Notion* conservatory method: 24 Major & Harmonic Minor scales, 72 arpeggios in 3 inversions, 340 chords, and 15 finger-independence exercises with exact R.H./L.H. fingerings. |
+| **Notation** | `#/notation` | [`NotationPage.tsx`](src/pages/NotationPage.tsx), [`GardnerReadManual.ts`](src/engine/GardnerReadManual.ts) | Interactive 26-chapter Gardner Read *Music Notation* reference with live VexFlow SMuFL examples and one-click chord auditioning. |
+| **Studio** | `#/studio` | [`StudioPage.tsx`](src/pages/StudioPage.tsx), [`StudioStagePreview.tsx`](src/components/StudioStagePreview.tsx) | Live stage workbench: themes & OBS chroma key, acoustic voicings & spaces, SoundFont 2.0/2.1 (`.sf2`) loader, MIDI I/O routing, and latency telemetry. |
+| **Pro Audio** | `#/audio` | [`ProAudioPage.tsx`](src/pages/ProAudioPage.tsx), [`NativeAudioBridge.ts`](src/engine/NativeAudioBridge.ts) | Low-latency native server console: WASAPI / WDM-KS dual-stream monitor + jam send, `libsfizz` SFZ installer/loader, and JUCE VST3 plugin hosting. |
+
+---
+
+## 2. Acoustic Web Audio & 3-Tier Native Pro Audio Engine
 
 <div align="center">
   <img src="docs/assets/audio-signal-chain.svg" alt="PiaMid 12-Stage Acoustic DSP Signal Chain" width="100%" />
@@ -41,89 +56,76 @@
 
 <br/>
 
-Implemented in [`AudioEngine.ts`](src/engine/AudioEngine.ts), [`SoundFont2Parser.ts`](src/engine/SoundFont2Parser.ts), [`DynamicsEngine.ts`](src/engine/DynamicsEngine.ts), and [`MetronomeEngine.ts`](src/engine/MetronomeEngine.ts).
+### Browser Web Audio Engine (Zero Backend Required)
 
-### Multi-Velocity & SoundFont2 Instrument Engines
+Implemented in [`AudioEngine.ts`](src/engine/AudioEngine.ts), [`StudioAcousticDSP.ts`](src/engine/StudioAcousticDSP.ts), [`SoundFont2Parser.ts`](src/engine/SoundFont2Parser.ts), [`DynamicsEngine.ts`](src/engine/DynamicsEngine.ts), and [`MetronomeEngine.ts`](src/engine/MetronomeEngine.ts).
 
-| Preset | Acoustic Engine | Loading & Articulation Craft |
+| Preset | Acoustic Engine | Engineering Highlights |
 | :--- | :--- | :--- |
-| **`grand`** | **Yamaha C5 Concert Grand** | 30 recorded keys (A0–C8) × **5 real velocity layers** (`v3` pp felt, `v6` mp, `v9` mf, `v13` f, `v16` fff brilliance) streamed middle-out in 3 priority waves (Wave 1 `v9` + mechanical pedal resonance ready in ~0.8s; Wave 2 extreme `pp`/`fff`; Wave 3 inner layers + **10 real key-release damper harmonics `harmS`** across A1–C6). |
-| **`steinway`** | **Steinway Concert Grand (48 kHz)** | 4-layer SplendidGrandPiano (`PP`, `Mp`, `MF`, `FF`) with automatic `.ogg` Vorbis / Safari `.m4a` codec negotiation and seamless Yamaha C5 bridging while Wave 1 buffers. |
-| **`sf2`** | **Custom SoundFont 2.0 / 2.1 (`.sf2`)** | Pure TypeScript, zero-dependency `RIFF/sfbk` binary parser (`phdr/pbag/pgen/inst/ibag/igen/shdr`) using a **zero-copy `Int16Array` PCM view** and lazy `AudioBuffer` caching—parses **200 MB+ studio banks** (Yamaha CFX, Bösendorfer) in **`< 80 ms`** with true stereo `sampleLink` pairs, sustain loop points (`sampleModes 1 & 3`), cent tuning, and `releaseVolEnv` timecents. |
-| **`epiano` · `synth` · `pad`** | **Low-Latency Procedural Synths** | Dual-sine tine Rhodes (`4×` harmonic bell decay), `±7¢` detuned sawtooth poly-synth, and warm triangle+sine concert pad. |
+| **`grand`** | **Yamaha C5 Concert Grand** | 30 recorded keys (A0–C8) × multi-velocity layers streamed middle-out in priority waves, plus real mechanical pedal recordings (`pedalD1`/`pedalU1`) and key-release damper harmonics (`harmS`). |
+| **`steinway`** | **Steinway Concert Grand (48 kHz)** | 4-layer SplendidGrandPiano (`PP`, `Mp`, `MF`, `FF`) with `.ogg` Vorbis / Safari `.m4a` codec negotiation and seamless Yamaha C5 bridging while buffering. |
+| **`sf2`** | **Custom SoundFont 2.0 / 2.1 (`.sf2`)** | Pure TypeScript, zero-dependency `RIFF/sfbk` binary parser using a zero-copy `Int16Array` PCM view and lazy `AudioBuffer` caching. |
+| **`epiano` · `synth` · `pad`** | **Low-Latency Procedural Synths** | Dual-sine tine Rhodes, detuned sawtooth poly-synth, and warm concert pad routed through the 12-stage zero-clipping mastering bus. |
 
-### Mastering Bus & Acoustic Engineering Details
+### 3-Tier Native Pro Audio Server (`:5404`)
 
-- **Decode-Time Float32 Sample Mastering:** `masterDecodedSampleChannels()` strips residual DC offset per channel and applies linked-stereo peak calibration (capped at `+6.0 dB` so noise floors never rise) against a real-recording register voicing curve (`0.46` deep bass A0–B2, `0.50` singing mid C3–E5, `0.50 → 0.43` silky treble F5–C8).
-- **Physical Damper & Pedal Acoustics:** Triggers authentic mechanical pedal felt/chamber recordings (`pedalD1` / `pedalU1`) on sustain press/release, key-lift damper harmonics (`harmS`) on sustained keys (`≥ 50 ms`), and register-aware damper release curves (`0.58 s` bass, `0.44 s` mid, `0.85 s` undamped upper treble `≥ C6`).
-- **Energy-Weighted Polyphony Headroom & Anti-Click Retrigger:** Voices are weighted dynamically by register energy (`treble ≥ E5 = 0.26`, `mid = 0.58`, `bass = 1.0`), velocity, release state, and active `fadingOutEnergy` via `min(1, 1.28 / (load + 1)^0.66)`—preserving full impact on solo `fff` bass slams while keeping dense 10-note chords cleanly below `2.5 dB` gain reduction. Retriggered keys crossfade smoothly over `12 ms` (`cancelAndHoldAtTime`) to prevent bass waveform chop clicks across 64-voice smart stealing.
-- **Pure Algorithmic Stereo Hall Reverb (Zero IR Hiss):** Routes wet sends through a **180 Hz Abbey Road Reverb HPF** into a cross-coupled 4-tap prime delay matrix (`37 / 53 / 89 / 113 ms`) with warm `3.6 kHz` lowpass damping and `0.36` feedback—completely free of white-noise impulse hiss.
-- **4-Band Concert EQ & Dual-Stage Dynamics + 2× Oversampled `tanh` Ceiling:** `42 Hz` subsonic HPF → `120 Hz` (+0.4 dB) / `260 Hz` (-2.5 dB mud cut) / `2.3 kHz` (+1.4 dB Fletcher-Munson presence) / `7.5 kHz` (+0.5 dB air) → optical glue compressor (`-15 dB`, `2:1`, `32 ms` attack exceeding a full `41 Hz` E1 cycle to eliminate Chromium bass crackle) → `1.78×` linear makeup (`~ -13.5 dBFS` climax RMS) → `-1.5 dB` emergency limiter → **8,192-point 2×-oversampled `WaveShaper`** behind a `-12 dB` pre-pad (accepting up to `+12 dBFS` peaks with **100% bit-exact unity** `≤ ±0.90` and a C¹-continuous `tanh` ceiling strictly below `-0.45 dBTP`).
-- **AI Dynamics Expander & Tempo-Map Metronome:** `DynamicsEngine.ts` inspects song `p5..p95` velocity percentiles to expand Mel-spectrogram-compressed AI MIDI cleanly into `14–127` (`ppp`–`fff`) without touching live recordings; `MetronomeEngine.ts` phase-locks clicks to variable MIDI tempo maps.
+Implemented in [`server/native_piano_engine.py`](server/native_piano_engine.py) and [`server/pro_audio_engines.py`](server/pro_audio_engines.py), bridged over WebSocket (`/ws/native-audio`) by [`NativeAudioBridge.ts`](src/engine/NativeAudioBridge.ts):
+
+- **Tier 1 — Zero-GIL Numba 96-Voice Engine + Pedalboard JUCE DSP:** Built-in 8-layer Yamaha C5 Concert Grand (`v1`–`v16`) and pure-Python `.sf2` SoundFont 2.0/2.1 loader running in `@njit(nogil=True, cache=True)`, paired with Spotify Pedalboard C++ JUCE True Stereo FFT Convolution Reverb, M/S imaging, and 4 piano voicing profiles (`Studio Ballad`, `Concert Hall`, `Intimate Felt`, `Bright Stage`).
+- **Tier 2 — Native C++ `libsfizz` (pysfizz) SFZ v2 Lossless Sampler:** 24-bit / 48 kHz sampler supporting up to 256 voices, 16–20 velocity layers, half-pedaling, release/pedal opcodes, and one-click studio piano library installation (Splendid Steinway 24-bit, Salamander Yamaha C5 24-bit FLAC).
+- **Tier 3 — Native C++ JUCE VST3 Instrument Hosting:** `pedalboard.load_plugin` auto-scans Windows VST3 directories so instruments like Pianoteq 8, Keyscape, NI Kontakt/Noire, Garritan CFX, and Spitfire LABS run directly inside PiaMid with live parameter control.
+- **Dual-Stream Low-Latency Routing (SonoBus & Jamulus Ready):** Lock-free PortAudio WASAPI Exclusive / Shared & WDM-KS output (`3.17 ms–10 ms`) + native C++ WinMM MIDI (`python-rtmidi`) splitting **Stream 1 (Monitor)** to local headphones/DAC and **Stream 2 (Jam Send)** as a clean stereo feed to VB-Cable / VoiceMeeter / Loopback for **SonoBus** and **Jamulus** with zero OS notification bleed or echo loops.
 
 ---
 
-## 2. GPU Neural Transcription (`CRNN v5`)
+## 3. GPU Neural Transcription (`AI v6`)
 
 <div align="center">
-  <img src="docs/assets/neural-pipeline.svg" alt="PiaMid CRNN v5 Neural Transcription Pipeline" width="100%" />
+  <img src="docs/assets/neural-pipeline.svg" alt="PiaMid AI v6 Neural Transcription Pipeline" width="100%" />
 </div>
 
 <br/>
 
-Powered by [`server/transcribe_server.py`](server/transcribe_server.py), models stay warm in GPU VRAM across requests for zero cold-start overhead.
+Powered by [`server/piano_ai_v6.py`](server/piano_ai_v6.py) and [`server/transcribe_server.py`](server/transcribe_server.py), engineered for 8 GB VRAM GPUs with stage-by-stage `release_gpu_memory()` cleanup and automatic fallbacks at every layer.
 
-### Three Mode-Aware Source Isolation Pipelines
+### Four Mode-Aware Pipelines (`AiMode`)
 
-| Mode | Isolation Strategy | Best For |
+| Mode | Isolation & Extraction Strategy | Best For |
 | :--- | :--- | :--- |
-| **`piano_vocal`** *(Default)* | **Meta `htdemucs_ft`** 4-stem ensemble using **phase-accurate vocal subtraction (`mixture − vocals`)**, preserving 100% of piano hammer transients, bass strings, and sustain resonance, paired with GPU vocal-melody fusion. | Piano + singer covers, pop ballads, anime OSTs |
-| **`piano_band`** | **Meta `htdemucs_6s`** dedicated 6th `piano` stem followed by **~30 ms GPU Wiener-style harmonic/percussive cleaning** (`gpu_harmonic_clean`) to strip drum/pick bleed. | Full band arrangements, jazz combos, rock mixes |
-| **`solo_piano`** | **Direct 16 kHz FFmpeg pipe** (`decode_audio_ffmpeg`, zero temporary WAV disk I/O), bypassing stem separation completely for maximum fidelity. | Classical recitals, solo piano recordings |
+| **`piano_vocal`** *(Default)* | **BS-RoFormer** (`separate_with_bs_roformer`, falling back to Meta `htdemucs_ft` phase-accurate `mixture − vocals`) + automatic Mel-Band RoFormer de-reverb (`apply_neural_dereverb`) + v6 dual-model piano transcription. | Piano + singer covers, pop ballads, anime OSTs |
+| **`piano_band`** | **Meta `htdemucs_6s`** dedicated 6th `piano` stem + GPU harmonic/percussive cleaning + v6 dual-model piano transcription. | Full band arrangements, jazz combos, rock mixes |
+| **`solo_piano`** | Direct stereo 44.1 kHz / 16 kHz FFmpeg decode bypassing stem separation, with adaptive reverb detection (`estimate_reverb_score`). | Classical recitals, solo piano recordings |
+| **`vocal_melody`** | Dedicated vocal isolation + **FCPE (`torchfcpe`)** GPU neural pitch estimation (`VOCAL_ENGINE_VERSION = "fcpe_vocal_v2"`), with CMNDF-YIN fallback. | Lead vocal melody sheets and sing-along lines |
 
-### Neural Inference & Musical Post-Processing
+### AI v6 Ensemble & Musical Post-Processing
 
-- **Studio Pre-Processing (`preprocess_piano_audio`):** `25 Hz` Butterworth HPF (below `A0 = 27.5 Hz`), MAESTRO-calibrated target RMS normalization, and **automatic `A = 440 Hz` tuning deviation correction** for `432 Hz` or pitch-shifted recordings.
-- **75%-Overlapping Tensor-Core CRNN Inference:** Runs ByteDance's `Note_pedal` CRNN (**96.77% Note F1 / 91.86% Sustain Pedal F1**) across 10-second windows with a `2.5 s` hop and **Hann-tapered probability blending** so every note is evaluated in 4 temporal contexts with zero boundary cuts—batched (`batch_size=4`) in **AMP FP16 + Ampere TF32** (`< 1.2 GB` VRAM), with Spotify Basic Pitch (ONNX) fallback.
-- **GPU Vocal-to-Piano Melody Transcriber (`transcribe_vocal_melody_gpu`):** PyTorch GPU **CMNDF-YIN at 100 fps** extracts `±0.5¢` F0 pitch in ~0.5 s per 3-minute song, removes human vibrato via per-segment median quantization, and splits repeated same-pitch syllables via vocal RMS attack peaks.
-- **Glissando-Bridge Recovery (`recover_glissando_bridge_notes`):** Detects rapid monotonic glissando chains (`≥ 5` notes, span `≥ 10` semitones, `avgDt ≤ 55 ms`) and rescues softly brushed skipped keys registering sub-threshold CRNN onset peaks (`0.075–0.27`).
-- **Acoustic-Fused Expressive Velocity (`calibrate_expressive_dynamics`):** Fuses CRNN polyphonic velocities with raw waveform onset loudness (dB RMS + peak) so whisper passages reach `14–32 (ppp/pp)` and climaxes surge to `112–127 (ff/fff)`.
-- **4-Phase Downbeat Lock, Ghost Removal & Two-Hand Export:** Aligns live human rubato via `librosa.beat.beat_track` + 4-phase harmonic bass/chord scoring (correctly handling pickup intros), strips simultaneous `+12/+19st` overtone ghosts (`vel ≤ 24`, `< 90 ms` against fundamentals `≥ 82`), merges `< 28 ms` micro-bounces, splits Right/Left hands by pitch continuity, and exports a **Type-1 2-Track MIDI** with a zero-drift per-bar rubato tempo map.
+- **Dual-Model 44.1 kHz + 16 kHz Transcription Ensemble (`fuse_transkun_and_crnn`, `fuse_pedal_events`):** Combines **Transkun V2** (`run_transkun_v2_inference`, 44.1 kHz stereo transformer) with ByteDance's 75%-overlapping **Note_pedal CRNN** (`96.77%` Note F1 / `91.86%` Pedal F1, with Basic Pitch ONNX fallback) for precision onsets, sustain pedaling, and expressive dynamics.
+- **CQT Spectral Ghost Filtering (`filter_spectral_ghosts`):** Verifies candidate notes against the Constant-Q Transform spectrum to suppress harmonic overtone ghosts and bleed without erasing soft inner voices.
+- **Stereo-Aware Viterbi DP Hand Separation (`split_hands_viterbi`):** Combines calibrated stereo panning (`_compute_calibrated_stereo_pans`), ergonomic hand-span costs, and voice-leading continuity to assign Right and Left hands cleanly into a Type-1 2-Track MIDI.
+- **Neural Beat & Downbeat Tracking (`Beat This!` GPU):** Uses GPU-cached `beat_this` (with `librosa` fallback) to build a zero-drift per-bar rubato tempo map aligned to musical downbeats.
 
 ---
 
-## 3. Concert Score Engraving (*Behind Bars*)
+## 4. Concert Score Engraving (*Behind Bars* + SMuFL)
 
-Implemented across [`SheetMusicQuantizer.ts`](src/engine/SheetMusicQuantizer.ts) (2,932 lines), [`SheetMusicPanel.tsx`](src/components/SheetMusicPanel.tsx) (2,659 lines), and [`KeyDetector.ts`](src/engine/KeyDetector.ts) on **VexFlow 5.11**.
+Implemented across [`SheetMusicQuantizer.ts`](src/engine/SheetMusicQuantizer.ts), [`SheetMusicPanel.tsx`](src/components/SheetMusicPanel.tsx), [`SmuflEngraver.ts`](src/engine/SmuflEngraver.ts), [`KeyDetector.ts`](src/engine/KeyDetector.ts), [`RomanNumeralAnalyzer.ts`](src/engine/RomanNumeralAnalyzer.ts), [`MusicXmlExporter.ts`](src/engine/MusicXmlExporter.ts), and [`SheetPrintExporter.ts`](src/engine/SheetPrintExporter.ts) on **VexFlow 5.11** with self-hosted SMuFL fonts (`public/fonts/bravura.woff2`, `public/fonts/academico.woff2`).
 
 | Engraving Stage | Technical Specification |
 | :--- | :--- |
-| **Adaptive 32nd-Note Grid** | Internal `1/32` slot engine supporting simple (`4/4` = 32, `3/4` = 24, `2/4` = 16) and compound (`6/8` = 24, `9/8` = 36, `12/8` = 48) meters with **adaptive per-eighth 32nd precision**—captures fast 32nd runs and `16d+32` figures without adding jitter to slow bars. |
-| ***Behind Bars* Rhythmic Spelling** | Enforces **invisible mid-barlines** (slot 16 in `4/4`, slot 24 in `12/8`), forbids cross-beat rests and half rests in `3/4`, writes canonical syncopations (`8-q-8`, `16-8-16`, `16d-32`), and centers whole-bar rests. |
-| **24-Key Enharmonic Engine** | Duration- and bass-tonic-weighted **Krumhansl-Schmuckler** key detection drives 24 Major/Minor enharmonic tables preserving conventional raised leading tones (e.g. `C#` in D minor, `E#` in F# major) and accurate `B#`/`Cb` octave wrapping. |
-| **Musical Gesture Classifier** | Distinguishes **true Glissandos** (`≥ 8` monotonic steps `≤ 70 ms`, span `≥ 12 st`), **Rolled/Arpeggiated Chords** (tempo- & CC64-sustain-aware overlap + `≤ 14 ms` dyad grouping + harmonic chord-tone filter + *roll-and-land* guard so continuous 32nd passages are never stolen), and **Acciaccatura Grace Notes** (`1–3` stepwise pickups). |
-| **VexFlow 5 Engraving & Practice** | Pre-beam `Tuplet` (`3`) scaling, *Behind Bars* p. 81 cross-barline tied accidental suppression, p. 129 directionless rolled-chord waves, 8-tier `ppp`–`fff` dynamics + hairpins, `Ped. / *` sustain brackets, half-bar chord symbols, live golden playhead + active notehead illumination, and measure-locked **A–B Looping**. |
+| **Adaptive 32nd-Note Grid** | Internal `1/32` slot engine supporting simple (`4/4`, `3/4`, `2/4`) and compound (`6/8`, `9/8`, `12/8`) meters with adaptive 32nd/64th precision and cue-size notehead tagging. |
+| ***Behind Bars* Rhythmic Spelling** | Enforces invisible mid-barlines, forbids cross-beat rests, writes canonical syncopations (`8-q-8`, `16-8-16`, `16d-32`), and handles cross-barline tied accidental suppression (`enforceCrossBarTiedAccidentals`). |
+| **24-Key Enharmonic & Roman Numerals** | Duration- and bass-tonic-weighted Krumhansl-Schmuckler key detection (`KeyDetector.ts`) drives 24 Major/Minor enharmonic spellings and optional Roman numeral analysis (`RomanNumeralAnalyzer.ts`). |
+| **SMuFL Bravura Engraving** | `SmuflEngraver.ts` renders pre-kerned SMuFL dynamic ligatures (`ppp`–`fff`, `fp`, `sfz`), breath marks (`U+E4CE`), caesuras (`U+E4D1`), `Ped. / *` sustain brackets, smart ties, slurs, hairpins, and native alternating tremolos. |
+| **Export & Practice** | One-click **MusicXML** export (`MusicXmlExporter.ts`), print-ready multi-page **PDF score engraving** (`SheetPrintExporter.ts`), live playhead illumination, and measure-locked **A–B Looping**. |
 
 ---
 
-## 4. 60 FPS Visualizer, Web MIDI & YouTube Sync
+## 5. Conservatory Practice, Notation Manual & Song Vault
 
-Implemented in [`VisualizerCanvas.tsx`](src/components/VisualizerCanvas.tsx), [`MidiEngine.ts`](src/engine/MidiEngine.ts), [`MidiFileParser.ts`](src/engine/MidiFileParser.ts), [`MidiPlayer.ts`](src/engine/MidiPlayer.ts), and [`FloatingYoutubePlayer.tsx`](src/components/FloatingYoutubePlayer.tsx).
-
-- **Zero-GC 60 FPS Canvas Engine:** Fixed-size `ParticleSlot` object pool and HiDPI (`dpr ≤ 2`) `requestAnimationFrame` pipeline supporting **49 / 61 / 76 / 88-key** layouts, **5 particle styles** (`minimal`, `aurora`, `laser`, `sparks`, `prism`), **Zen Mode**, and **6 atelier themes** (`PiaMid Studio`, `Champagne Noir`, `Nordic Slate`, `Cyber Neon`, `Aurora Emerald`, and `OBS Transparent / Green` chroma key).
-- **Full Web MIDI I/O & SMF Parser:** Plug-and-play USB/Bluetooth MIDI Input & Output routing with latency telemetry, CC64 sustain tracking, and a binary Standard MIDI File parser supporting variable-length quantities, running status, and tick-accurate tempo maps.
-- **Millisecond YouTube Master-Clock Sync (`syncExternalClock`):**
-  - Supports **negative pre-roll timestamps** (down to `-120 s`) so falling piano notes glide seamlessly onto Bar 1 Beat 1 during a video intro.
-  - Adaptive drift correction snaps immediately on seeks `> 160 ms` and pulls gently within `22–160 ms`, guarded by a post-seek stale-timestamp filter (for glitch-free A–B loop jumps) and Chrome background-tab auto-pause recovery.
-  - Live **3-way studio mixer** switches instantaneously between `Piano Only`, `YouTube Only`, and `Both`, with per-song `youtube_offset_ms` calibration persisted in SQLite.
-
----
-
-## 5. Harmony Atlas & SQLite Song Vault
-
-- **Live Harmonic Intelligence ([`HarmonyEngine.ts`](src/engine/HarmonyEngine.ts), [`ChordDetector.ts`](src/engine/ChordDetector.ts), [`FullscreenHarmonyMap.tsx`](src/components/FullscreenHarmonyMap.tsx)):** Real-time polyphonic chord recognition drives an interactive fullscreen Harmony Map, instant voicing upgrades (`Maj9`, `m9`, `m11` quartal voicings), secondary approach cadences, and progression-to-MIDI export.
-- **Scale & Technique Studio ([`ScaleAndTechniqueEngine.ts`](src/engine/ScaleAndTechniqueEngine.ts)):** **39 curated scales, arpeggio patterns, and piano technique drills** playable directly through the waterfall canvas and sheet music engraver.
-- **Persistent SQLite Song Vault ([`server/song_db.py`](server/song_db.py)):** Local WAL-mode SQLite database (`server/data/piamid.db`) with **FTS5 full-text search** triggers (English & Thai Unicode tokenization across title, artist, and memos), instant `(youtube_video_id, ai_mode)` cache hits, `midi_sha256` upload deduplication, binary MIDI BLOBs, color tags, soft-delete + restore, and measure-range **Practice Bookmarks** with custom tempo percentages.
+- **Piano Notion Conservatory Method ([`PianoNotionEngine.ts`](src/engine/PianoNotionEngine.ts), [`PracticePage.tsx`](src/pages/PracticePage.tsx)):** Interactive realization of all 24 Major & Harmonic Minor scales, 72 arpeggios across 3 inversions, 340 chords (20 types × 17 enharmonic roots), and 15 finger-independence exercises with live keyboard highlighting ([`PianoNotionKeyboard.tsx`](src/components/PianoNotionKeyboard.tsx)), VexFlow notation ([`PianoNotionNotation.tsx`](src/components/PianoNotionNotation.tsx)), and direct stage loading.
+- **Gardner Read Notation Manual ([`GardnerReadManual.ts`](src/engine/GardnerReadManual.ts), [`NotationPage.tsx`](src/pages/NotationPage.tsx)):** Searchable 26-chapter reference of modern music notation conventions with interactive SMuFL visual examples ([`GardnerReadNotationExamples.tsx`](src/components/GardnerReadNotationExamples.tsx)).
+- **60 FPS Visualizer, Web MIDI & YouTube Sync ([`VisualizerCanvas.tsx`](src/components/VisualizerCanvas.tsx), [`MidiEngine.ts`](src/engine/MidiEngine.ts), [`MidiPlayer.ts`](src/engine/MidiPlayer.ts), [`FloatingYoutubePlayer.tsx`](src/components/FloatingYoutubePlayer.tsx), [`FloatingPitchPiano.tsx`](src/components/FloatingPitchPiano.tsx)):** Pooled zero-GC particle canvas (49/61/76/88-key layouts, 6 atelier & OBS themes), floating Picture-in-Picture 2-octave pitch piano, and millisecond YouTube master-clock sync with negative pre-roll and 3-way mixer (`Piano Only` / `YouTube Only` / `Both`).
+- **Persistent SQLite Song Vault ([`server/song_db.py`](server/song_db.py)):** Local WAL-mode SQLite database (`server/data/piamid.db`) with FTS5 full-text search (English & Thai Unicode tokenization), `(youtube_video_id, ai_mode)` cache hits, `midi_sha256` deduplication, binary MIDI BLOBs, tags, soft-delete + restore, and measure-range **Practice Bookmarks**.
 
 ---
 
@@ -131,16 +133,18 @@ Implemented in [`VisualizerCanvas.tsx`](src/components/VisualizerCanvas.tsx), [`
 
 ### Frontend Studio (Browser Only — Instant Play & MIDI)
 
-Requires **Node.js 20+**. Audio engines, Web MIDI, `.sf2` loading, `.mid` engraving, and Harmony Studio run immediately with zero backend required:
+Requires **Node.js 20+**. Web Audio engines, Web MIDI, `.sf2` loading, `.mid` engraving, Piano Notion practice, and Gardner Read notation run immediately with zero backend required:
 
 ```bash
 git clone https://github.com/Cell1991/piano-midi.git
 cd piano-midi
 npm install
-npm run dev
+npm run dev          # Starts Vite frontend (:5004) + AI/Pro Audio server (:5404) via scripts/dev.mjs
+# Or frontend only:
+npm run dev:web
 ```
 
-### Local GPU AI Server & Song Vault (`:5404`)
+### Local GPU AI v6 & Native Pro Audio Server (`:5404`)
 
 Requires **Python 3.11–3.12** (NVIDIA CUDA GPU strongly recommended; CPU fallback works automatically):
 
@@ -155,13 +159,10 @@ python -m venv server/.venv
 # 1. Install CUDA-enabled PyTorch first (for NVIDIA GPUs)
 pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
 
-# 2. Install FastAPI, HTDemucs & ByteDance Piano CRNN stack
+# 2. Install FastAPI, AI v6 stack (BS-RoFormer, Transkun V2, CRNN, Beat This!, FCPE) & Native Pro Audio deps
 pip install -r server/requirements.txt
 
-# 3. (Optional) Spotify Basic Pitch ONNX fallback without TensorFlow
-pip install --no-deps basic-pitch
-
-# 4. Launch server on http://127.0.0.1:5404  (Windows: or run server\start_ai.bat)
+# 3. Launch server on http://127.0.0.1:5404  (Windows: or run server\start_ai.bat / npm run dev:ai)
 python server/transcribe_server.py
 ```
 
@@ -169,18 +170,22 @@ python server/transcribe_server.py
 
 Weights are kept out of Git and downloaded automatically on first run:
 
-| Neural Model | Size | Local Cache Path | Source |
-| :--- | :---: | :--- | :--- |
-| **ByteDance Piano CRNN** (`note_F1=0.9677_pedal_F1=0.9186.pth`) | ~164 MB | `~/piano_transcription_inference_data/` | Auto-downloaded from Zenodo |
-| **Meta HTDemucs Suite** (`htdemucs`, `htdemucs_ft`, `htdemucs_6s`) | ~453 MB | `~/.cache/huggingface/hub/` | Auto-downloaded from Hugging Face |
-| **Spotify Basic Pitch** *(Optional Fallback)* | ~2 MB | Bundled inside `basic-pitch` package | Installed via `pip` |
+| Neural Model | Local Cache Path | Purpose |
+| :--- | :--- | :--- |
+| **BS-RoFormer & Mel-Band De-Reverb** (`audio-separator`) | `~/.piamid_models/audio_separator/` | Primary vocal separation & neural de-reverb |
+| **Transkun V2** (`2.0.pt`) | Inside `transkun/pretrained/` | 44.1 kHz stereo transformer piano transcription |
+| **ByteDance Piano CRNN** (`note_F1=0.9677_pedal_F1=0.9186.pth`) | `~/piano_transcription_inference_data/` | 16 kHz ensemble partner & sustain pedal inference |
+| **Meta HTDemucs Suite** (`htdemucs_ft`, `htdemucs_6s`) | `~/.cache/huggingface/hub/` | Band 6-stem piano isolation & vocal fallback |
+| **Beat This! & FCPE** (`beat_this`, `torchfcpe`) | Package / PyTorch hub cache | GPU neural beat/downbeat grid & vocal F0 melody |
 
 ### Verification Suites
 
 ```bash
-npm test                     # 33 Vitest unit tests (audio mastering, SF2, MIDI, quantizer)
-npm run build                # TypeScript strict check + Vite production bundle
-python server/test_song_db.py # SQLite WAL, FTS5 search, dedupe & bookmarks tests
+npm test                          # 47 Vitest unit tests (src/engine/__tests__/core.test.ts)
+npm run build                     # TypeScript strict check (tsc -b) + Vite production bundle
+python server/test_song_db.py     # SQLite WAL, FTS5 search, dedupe & bookmarks tests
+python server/test_native_engine.py # Native Numba synth, SF2, SFZ & VST3 engine tests
+python server/test_piano_ai_v6.py # AI v6 ensemble, ghost filtering & Viterbi hand-split tests
 ```
 
 ---
@@ -188,14 +193,16 @@ python server/test_song_db.py # SQLite WAL, FTS5 search, dedupe & bookmarks test
 ## 7. Technical Reference
 
 <details>
-<summary><strong>REST API Specification — 16 Endpoints (<code>http://127.0.0.1:5404</code>)</strong></summary>
+<summary><strong>REST &amp; WebSocket API Specification — 31 Endpoints (<code>http://127.0.0.1:5404</code>)</strong></summary>
 
 <br/>
 
+#### Transcription &amp; Song Vault (16 Endpoints)
+
 | Method | Endpoint | Description |
 | :---: | :--- | :--- |
-| `GET` | `/health` | Dependency probe (`yt_dlp`, `ffmpeg`, `demucs`, `piano_transcription`, `basic_pitch`, `cuda/cpu`) & vault stats |
-| `POST` | `/transcribe/youtube/start` | Enqueue YouTube transcription (`piano_vocal` \| `piano_band` \| `solo_piano`) or return instant cache hit |
+| `GET` | `/health` | Dependency probe (`yt_dlp`, `ffmpeg`, `demucs`, `transkun`, `audio_separator`, `torchfcpe`, `beat_this`, `cuda/cpu`) &amp; vault stats |
+| `POST` | `/transcribe/youtube/start` | Enqueue YouTube transcription (`piano_vocal` \| `piano_band` \| `solo_piano` \| `vocal_melody`) or return instant cache hit |
 | `GET` | `/transcribe/status/{job_id}` | Poll live percentage progress, stage telemetry, and completion state |
 | `GET` | `/transcribe/result/{job_id}` | Fetch finished 2-track `.mid` binary with `X-Song-Id`, `X-Cache-Hit`, and `X-Youtube-Offset-Ms` headers |
 | `POST` | `/transcribe/audio` | Transcribe an uploaded audio file directly (`.mp3`, `.wav`, `.flac`, `.m4a`) |
@@ -211,6 +218,26 @@ python server/test_song_db.py # SQLite WAL, FTS5 search, dedupe & bookmarks test
 | `POST` | `/library/songs/{song_id}/bookmarks` | Create a measure-range practice bookmark (`start_measure`, `end_measure`, `tempo_pct`) |
 | `DELETE` | `/library/bookmarks/{bookmark_id}` | Delete a practice bookmark |
 
+#### Native Pro Audio &amp; Dual-Stream Jam Router (15 Endpoints)
+
+| Method | Endpoint | Description |
+| :---: | :--- | :--- |
+| `GET` | `/native-audio/devices` | Enumerate PortAudio WASAPI / WDM-KS audio outputs and WinMM MIDI inputs |
+| `GET` | `/native-audio/status` | Live engine state, active backend (`yamaha_c5`, `sf2`, `sfz`, `vst3`), latency, and streams |
+| `POST` | `/native-audio/start` | Start dual-stream native audio engine (Monitor + Jam Send) |
+| `POST` | `/native-audio/stop` | Stop native audio streams and release hardware devices |
+| `PATCH` | `/native-audio/params` | Update volume, reverb mix, voicing profile, acoustic space, and stream routing |
+| `POST` | `/native-audio/panic` | Silence all active voices and reset sustain state |
+| `POST` | `/native-audio/test-chord` | Audition a test chord directly through the native DSP chain |
+| `POST` | `/native-audio/sf2/upload` | Upload and activate a custom `.sf2` SoundFont bank |
+| `POST` | `/native-audio/sfz/load` | Load an installed `.sfz` library via native C++ `libsfizz` |
+| `POST` | `/native-audio/sfz/install` | Download and install an official 24-bit SFZ piano library |
+| `GET` | `/native-audio/sfz/install-progress` | Poll SFZ library download and extraction progress |
+| `GET` | `/native-audio/vst3/scan` | Scan system and local VST3 directories for compatible instrument plugins |
+| `POST` | `/native-audio/vst3/load` | Load a `.vst3` instrument via JUCE `pedalboard.load_plugin` |
+| `POST` | `/native-audio/vst3/param` | Adjust a live VST3 plugin parameter |
+| `WS` | `/ws/native-audio` | Low-latency WebSocket bridge for real-time MIDI events and meter telemetry |
+
 </details>
 
 <details>
@@ -222,12 +249,12 @@ Physical keycode mapping (`KeyboardEvent.code`) works consistently on both **Eng
 
 | Shortcut | Context | Action |
 | :---: | :--- | :--- |
-| `Ctrl` / `Cmd` + `K` | Global | Toggle Song Vault & YouTube AI menu |
-| `Space` | Song Loaded / Free Play | Play & Pause synced MIDI + YouTube *(or hold Sustain Pedal in Free Play)* |
+| `Ctrl` / `Cmd` + `K` | Global | Toggle Song Library &amp; YouTube AI workspace |
+| `Space` | Song Loaded / Free Play | Play &amp; Pause synced MIDI + YouTube *(or hold Sustain Pedal in Free Play)* |
 | `←` / `→` | Song Loaded | Step backward / forward to exact previous or next chord onset |
 | `Shift` + `←` / `→` | Song Loaded | Jump backward / forward by one musical measure |
 | `[` / `]` | QWERTY Piano | Shift playable octave down / up (`-2` to `+2` octaves) |
-| `Z`–`/` & `Q`–`P` | QWERTY Piano | Play 2+ octaves (`C3–E5` base) with `S D G H J L ;` & `2 3 5 6 7 9 0` sharps/flats |
+| `Z`–`/` &amp; `Q`–`P` | QWERTY Piano | Play 2+ octaves (`C3–E5` base) with `S D G H J L ;` &amp; `2 3 5 6 7 9 0` sharps/flats |
 | `Esc` | Global | Close active drawers or exit Zen Mode |
 
 </details>
@@ -239,50 +266,75 @@ Physical keycode mapping (`KeyboardEvent.code`) works consistently on both **Eng
 
 ```text
 piano-midi/
-├── docs/assets/                   # Self-hosted 960px Atelier SVG graphics
+├── docs/assets/                           # Self-hosted Atelier SVG graphics
 │   ├── hero-banner.svg
 │   ├── audio-signal-chain.svg
 │   ├── neural-pipeline.svg
 │   └── footer.svg
-├── public/favicon.svg             # Minimalist 3-key PiaMid emblem
+├── public/
+│   ├── favicon.svg                        # Minimalist 3-key PiaMid emblem
+│   └── fonts/                             # Self-hosted SMuFL Bravura & Academico WOFF2 fonts
+├── scripts/
+│   └── dev.mjs                            # Concurrent Vite + local AI/Pro Audio dev launcher
 ├── src/
-│   ├── App.tsx                    # Studio orchestrator & global transport shortcuts
+│   ├── App.tsx                            # Studio orchestrator, engine lifecycle & shortcuts
+│   ├── pages/
+│   │   ├── router.ts                      # Zero-dependency 6-page hash router
+│   │   ├── LibraryPage.tsx                # Song Vault & YouTube AI v6 workspace
+│   │   ├── PracticePage.tsx               # Piano Notion conservatory drills & fingerings
+│   │   ├── NotationPage.tsx               # Gardner Read 26-chapter notation manual
+│   │   ├── StudioPage.tsx                 # Themes, acoustics, SF2 & MIDI I/O workbench
+│   │   └── ProAudioPage.tsx               # Native Pro Audio, SFZ, VST3 & Jam router UI
 │   ├── components/
-│   │   ├── VisualizerCanvas.tsx       # 60 FPS pooled particle & piano waterfall canvas
-│   │   ├── SheetMusicPanel.tsx        # VexFlow 5 grand staff, playhead & A–B looper
-│   │   ├── FloatingYoutubePlayer.tsx  # Anchored 60 FPS YouTube sync & 3-way mixer
-│   │   ├── HarmonyManualPanel.tsx     # Interactive harmony & voicing drawer
-│   │   ├── HarmonyMapGraph.tsx        # Harmonic relationship graph
-│   │   ├── FullscreenHarmonyMap.tsx   # Full-viewport harmonic atlas
-│   │   ├── SongLibrarySection.tsx     # SQLite vault browser, tags & bookmarks
-│   │   ├── ThemeStudioPanel.tsx       # Live theme customizer & OBS Chroma controls
-│   │   └── ErrorBoundary.tsx          # Component fault isolation boundary
+│   │   ├── VisualizerCanvas.tsx           # 60 FPS pooled particle & piano waterfall canvas
+│   │   ├── SheetMusicPanel.tsx            # VexFlow 5 grand staff, playhead & A–B looper
+│   │   ├── FloatingYoutubePlayer.tsx      # Anchored 60 FPS YouTube sync & 3-way mixer
+│   │   ├── FloatingPitchPiano.tsx         # Always-on-top PiP 2-octave pitch piano
+│   │   ├── SongLibrarySection.tsx         # SQLite vault browser, tags & bookmarks
+│   │   ├── PianoNotionKeyboard.tsx        # Finger-annotated interactive practice keyboard
+│   │   ├── PianoNotionNotation.tsx        # VexFlow scale/arpeggio/chord engraving view
+│   │   ├── GardnerReadNotationExamples.tsx # Live SMuFL notation manual figures
+│   │   ├── StudioStagePreview.tsx         # Live theme & stage preview card
+│   │   ├── GallerySelect.tsx              # Styled studio selector control
+│   │   ├── ErrorBoundary.tsx              # Component fault isolation boundary
+│   │   └── ui/StudioControls.tsx          # Radix-backed studio slider & switch controls
 │   ├── engine/
-│   │   ├── AudioEngine.ts             # 5-layer Yamaha C5, Steinway 48kHz & 12-stage bus
-│   │   ├── SoundFont2Parser.ts        # Zero-copy RIFF/sfbk SoundFont 2.0/2.1 parser
-│   │   ├── SheetMusicQuantizer.ts     # Behind Bars 32nd-note quantizer & gesture engine
-│   │   ├── DynamicsEngine.ts          # Percentile AI velocity calibration & ppp–fff map
-│   │   ├── KeyDetector.ts             # Krumhansl-Schmuckler duration/bass key detector
-│   │   ├── ChordDetector.ts           # Real-time polyphonic chord recognizer
-│   │   ├── HarmonyEngine.ts           # Voicing upgrades, cadences & progression MIDI
-│   │   ├── ScaleAndTechniqueEngine.ts # 39 scales, arpeggio patterns & piano drills
-│   │   ├── MidiEngine.ts              # Web MIDI I/O & sustain state tracker
-│   │   ├── MidiFileParser.ts          # Binary SMF parser (beats, tempo maps, CC64)
-│   │   ├── MidiPlayer.ts              # Lookahead player & external clock drift sync
-│   │   ├── MetronomeEngine.ts         # Variable tempo-map phase-locked metronome
-│   │   ├── SongLibraryApi.ts          # Typed SQLite Vault REST client
-│   │   ├── YoutubeTranscriber.ts      # Async job launcher & progress poller
-│   │   ├── keyboardMap.ts             # Layout-independent 2-octave QWERTY map
-│   │   ├── settingsStorage.ts         # Persistent studio preferences
-│   │   ├── themes.ts                  # 6 atelier & OBS themes
-│   │   └── __tests__/core.test.ts     # 33 Vitest unit tests
-│   └── types/midi.ts              # Domain interfaces & key range presets
+│   │   ├── AudioEngine.ts                 # Multi-layer Yamaha C5, Steinway & 12-stage bus
+│   │   ├── StudioAcousticDSP.ts           # Acoustic voicings, spaces & sympathetic resonance
+│   │   ├── NativeAudioBridge.ts           # REST & WebSocket client for Native Pro Audio
+│   │   ├── SoundFont2Parser.ts            # Zero-copy RIFF/sfbk SoundFont 2.0/2.1 parser
+│   │   ├── SheetMusicQuantizer.ts         # Behind Bars 32nd-note quantizer & gesture engine
+│   │   ├── SmuflEngraver.ts               # Bravura SMuFL glyphs, ties, slurs & pedal brackets
+│   │   ├── MusicXmlExporter.ts            # Standards-compliant MusicXML score exporter
+│   │   ├── SheetPrintExporter.ts          # Multi-page print/PDF VexFlow engraver
+│   │   ├── PianoNotionEngine.ts           # 24 scales, 72 arpeggios, 340 chords & 15 drills
+│   │   ├── GardnerReadManual.ts           # 26-chapter music notation manual dataset
+│   │   ├── DynamicsEngine.ts              # Percentile AI velocity calibration & ppp–fff map
+│   │   ├── KeyDetector.ts                 # Krumhansl-Schmuckler duration/bass key detector
+│   │   ├── ChordDetector.ts               # Real-time polyphonic chord recognizer
+│   │   ├── RomanNumeralAnalyzer.ts        # Diatonic & chromatic Roman numeral analysis
+│   │   ├── MidiEngine.ts                  # Web MIDI I/O & sustain state tracker
+│   │   ├── MidiFileParser.ts              # Binary SMF parser (beats, tempo maps, CC64)
+│   │   ├── MidiPlayer.ts                  # Lookahead player & external clock drift sync
+│   │   ├── MetronomeEngine.ts             # Variable tempo-map phase-locked metronome
+│   │   ├── SongLibraryApi.ts              # Typed SQLite Vault REST client
+│   │   ├── YoutubeTranscriber.ts          # Async job launcher & progress poller
+│   │   ├── keyboardMap.ts                 # Layout-independent 2-octave QWERTY map
+│   │   ├── settingsStorage.ts             # Persistent studio preferences
+│   │   ├── themes.ts                      # 6 atelier & OBS themes
+│   │   └── __tests__/core.test.ts         # 47 Vitest unit tests
+│   └── types/midi.ts                      # Domain interfaces & key range presets
 └── server/
-    ├── transcribe_server.py       # FastAPI (:5404) + CRNN v5 GPU pipeline
-    ├── song_db.py                 # SQLite WAL + FTS5 Song Vault
-    ├── test_song_db.py            # Automated SQLite vault test suite
-    ├── requirements.txt           # Backend, PyTorch, Demucs & CRNN dependencies
-    └── start_ai.bat               # Windows one-click AI server launcher
+    ├── transcribe_server.py               # FastAPI (:5404) AI v6 + Native Pro Audio API
+    ├── piano_ai_v6.py                     # BS-RoFormer, Transkun V2, CRNN & Viterbi DP
+    ├── native_piano_engine.py             # Zero-GIL Numba 96-voice synth & dual-stream router
+    ├── pro_audio_engines.py               # Pedalboard JUCE DSP, libsfizz SFZ & VST3 hosting
+    ├── song_db.py                         # SQLite WAL + FTS5 Song Vault
+    ├── test_song_db.py                    # SQLite vault automated test suite
+    ├── test_native_engine.py              # Native Pro Audio engine test suite
+    ├── test_piano_ai_v6.py                # AI v6 transcription ensemble test suite
+    ├── requirements.txt                   # Backend, AI v6 & Native Pro Audio dependencies
+    └── start_ai.bat                       # Windows one-click server launcher
 ```
 
 </details>

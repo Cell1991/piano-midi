@@ -59,7 +59,7 @@
 }
 
 .font-editorial {
-  font-family: 'Newsreader Variable', Georgia, 'Times New Roman', serif;
+  font-family: 'Newsreader Variable', 'IBM Plex Sans Thai', Georgia, 'Times New Roman', serif;
   font-optical-sizing: auto;
   letter-spacing: -0.02em;
 }
@@ -179,6 +179,21 @@
 
 .animate-modal-reveal {
   animation: modalReveal 0.18s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-slide-down {
+  animation: slideDown 0.14s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 button {
