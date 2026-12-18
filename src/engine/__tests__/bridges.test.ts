@@ -299,7 +299,7 @@ describe('NativeAudioBridge', () => {
     expect(ws.sent).toEqual([
       '{"kind":"on","note":60,"velocity":100}',
       '{"kind":"off","note":60}',
-      '{"kind":"sustain","down":true}',
+      '{"kind":"sustain","down":true,"value":127}',
       '{"kind":"panic"}',
     ]);
 
@@ -331,5 +331,28 @@ describe('NativeAudioBridge', () => {
 
     fetchMock.mockResolvedValueOnce(makeJsonResponse({ detail: 'Invalid VST3 path' }, 400));
     await expect(bridge.loadVst3('C:\\bad.dll')).rejects.toThrow('Invalid VST3 path');
+  });
+
+  it('includes continuous CC64 value in sendSustain WS payload and forwards incoming sustain value', () => {
+    const bridge = new NativeAudioBridge();
+    const midiEvents: Array<{ kind: string; down?: boolean; value?: number }> = [];
+    bridge.onHardwareMidi((ev) => midiEvents.push(ev as { kind: string; down?: boolean; value?: number }));
+
+    bridge.connectWs();
+    const ws = MockWebSocket.instances[0];
+    expect(ws).toBeDefined();
+
+    // Phase 2 contract: sendSustain(down, delaySec, ccValue)
+    (bridge.sendSustain as (down: boolean, delaySec?: number, value?: number) => void)(true, 0, 64);
+    expect(ws.sent).toHaveLength(1);
+    const parsed = JSON.parse(ws.sent[0]) as { kind: string; down: boolean; value?: number };
+    expect(parsed).toMatchObject({ kind: 'sustain', down: true, value: 64 });
+
+    // Incoming hardware MIDI sustain mirror with continuous value
+    ws.onmessage?.({
+      data: JSON.stringify({ type: 'midi', kind: 'sustain', down: true, value: 96, port: 'Roland' }),
+    });
+    expect(midiEvents).toHaveLength(1);
+    expect(midiEvents[0]).toMatchObject({ kind: 'sustain', down: true, value: 96 });
   });
 });
