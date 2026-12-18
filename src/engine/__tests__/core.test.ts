@@ -39,7 +39,23 @@ import {
 import { exportScoreToMusicXml } from '../MusicXmlExporter';
 import { chordToRomanNumeral } from '../RomanNumeralAnalyzer';
 import { buildPrintLayoutItems } from '../SheetPrintExporter';
-import { Accidental, Formatter, Stave, StaveNote, Voice } from 'vexflow';
+import { Accidental, Element, Formatter, Stave, StaveNote, Voice } from 'vexflow';
+
+// Provide a lightweight text-measurement canvas for VexFlow in Node/Vitest so
+// Element.measureText() does not emit "No context for txtCanvas" stderr noise.
+Element.setTextMeasurementCanvas({
+  getContext: () =>
+    ({
+      font: '',
+      measureText: () => ({
+        width: 0,
+        actualBoundingBoxAscent: 0,
+        actualBoundingBoxDescent: 0,
+        actualBoundingBoxLeft: 0,
+        actualBoundingBoxRight: 0,
+      }),
+    }) as unknown as CanvasRenderingContext2D,
+} as unknown as HTMLCanvasElement);
 import {
   SMUFL_DYNAMIC_GLYPHS,
   computeSafeDynamicPosition,
