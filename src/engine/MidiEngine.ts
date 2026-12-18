@@ -4,16 +4,23 @@ export type NoteOnListener = (
   note: number,
   velocity: number,
   timestamp: number,
-  source: NoteSource
+  source: NoteSource,
+  audioDelaySec?: number
 ) => void;
 
 export type NoteOffListener = (
   note: number,
   timestamp: number,
-  source: NoteSource
+  source: NoteSource,
+  audioDelaySec?: number
 ) => void;
 
-export type SustainListener = (pressed: boolean, timestamp: number) => void;
+export type SustainListener = (
+  pressed: boolean,
+  timestamp: number,
+  source?: NoteSource,
+  audioDelaySec?: number
+) => void;
 
 export type DeviceChangeListener = (
   devices: MidiDeviceInfo[],
@@ -224,7 +231,7 @@ export class MidiEngine {
       this.triggerNoteOff(d1, now, 'midi');
     } else if (status === 0xb0 && d1 === 64) {
       // Sustain Pedal (CC 64)
-      this.triggerSustain(d2 >= 64, now);
+      this.triggerSustain(d2 >= 64, now, 'midi');
     }
   };
 
@@ -232,7 +239,8 @@ export class MidiEngine {
     note: number,
     velocity: number,
     timestamp = performance.now(),
-    source: NoteSource = 'keyboard'
+    source: NoteSource = 'keyboard',
+    audioDelaySec = 0
   ): void {
     if (note < 0 || note > 127) return;
     const vel = Math.max(1, Math.min(127, velocity | 0));
@@ -244,14 +252,15 @@ export class MidiEngine {
     }
 
     for (const listener of this.noteOnListeners) {
-      listener(note, vel, timestamp, source);
+      listener(note, vel, timestamp, source, audioDelaySec);
     }
   }
 
   public triggerNoteOff(
     note: number,
     timestamp = performance.now(),
-    source: NoteSource = 'keyboard'
+    source: NoteSource = 'keyboard',
+    audioDelaySec = 0
   ): void {
     if (note < 0 || note > 127) return;
     this.keyVelocities[note] = 0;
@@ -264,19 +273,26 @@ export class MidiEngine {
     }
 
     for (const listener of this.noteOffListeners) {
-      listener(note, timestamp, source);
+      listener(note, timestamp, source, audioDelaySec);
     }
   }
 
-  public triggerSustain(pressed: boolean, timestamp = performance.now()): void {
+  public triggerSustain(
+    pressed: boolean,
+    timestamp = performance.now(),
+    source: NoteSource = 'keyboard',
+    audioDelaySec = 0
+  ): void {
     if (this.sustainPedal === pressed) return;
     this.sustainPedal = pressed;
     if (!pressed) {
       this.sustainedNotes.fill(0);
     }
-    this.sendSustain(pressed);
+    if (this.shouldForwardOutput(source)) {
+      this.sendSustain(pressed);
+    }
     for (const listener of this.sustainListeners) {
-      listener(pressed, timestamp);
+      listener(pressed, timestamp, source, audioDelaySec);
     }
   }
 

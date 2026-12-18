@@ -29,6 +29,7 @@ export interface FloatingYoutubePlayerHandle {
 
 interface FloatingYoutubePlayerProps {
   open: boolean;
+  backgroundKeepAlive?: boolean;
   videoId: string | null;
   isPlaying: boolean;
   playbackRate: number;
@@ -173,6 +174,7 @@ export const FloatingYoutubePlayer = forwardRef<
   (
     {
       open,
+      backgroundKeepAlive = false,
       videoId,
       isPlaying,
       playbackRate,
@@ -236,7 +238,9 @@ export const FloatingYoutubePlayer = forwardRef<
     const dockedWidthRef = useRef(dockedWidth);
     dockedWidthRef.current = dockedWidth;
 
-    const [shouldRender, setShouldRender] = useState<boolean>(open && !!videoId);
+    const [shouldRender, setShouldRender] = useState<boolean>(
+      (open || backgroundKeepAlive) && !!videoId
+    );
     const [animOpen, setAnimOpen] = useState<boolean>(open && !!videoId);
 
     useEffect(() => {
@@ -252,6 +256,9 @@ export const FloatingYoutubePlayer = forwardRef<
           cancelAnimationFrame(raf1);
           if (raf2) cancelAnimationFrame(raf2);
         };
+      } else if (backgroundKeepAlive && videoId) {
+        setShouldRender(true);
+        setAnimOpen(false);
       } else {
         setAnimOpen(false);
         const timer = window.setTimeout(() => {
@@ -259,7 +266,7 @@ export const FloatingYoutubePlayer = forwardRef<
         }, 300);
         return () => window.clearTimeout(timer);
       }
-    }, [open, videoId]);
+    }, [open, backgroundKeepAlive, videoId]);
     const [resizing, setResizing] = useState(false);
 
     const [ytVolume, setYtVolume] = useState(85);
@@ -403,7 +410,7 @@ export const FloatingYoutubePlayer = forwardRef<
         return;
       }
 
-      if (!open && playerRef.current && readyRef.current) {
+      if (!open && !backgroundKeepAlive && playerRef.current && readyRef.current) {
         try {
           playerRef.current.pauseVideo();
         } catch {
@@ -411,7 +418,7 @@ export const FloatingYoutubePlayer = forwardRef<
         }
         return;
       }
-      if (!open) return;
+      if (!open && !backgroundKeepAlive) return;
 
       // Already ready -> switch videoId seamlessly
       if (readyRef.current && playerRef.current && currentVideoIdRef.current !== videoId) {
@@ -572,7 +579,7 @@ export const FloatingYoutubePlayer = forwardRef<
       return () => {
         cancelled = true;
       };
-    }, [shouldRender, open, videoId, applyAudioStateToPlayer]);
+    }, [shouldRender, open, backgroundKeepAlive, videoId, applyAudioStateToPlayer]);
 
     useEffect(() => {
       return () => {
@@ -606,7 +613,7 @@ export const FloatingYoutubePlayer = forwardRef<
 
     // Anchored 60fps Master Clock Sync loop from YouTube -> MidiPlayer + UI clock
     useEffect(() => {
-      if (!open || !videoId) return;
+      if ((!open && !backgroundKeepAlive) || !videoId) return;
       let rafId = 0;
       let lastUiUpdate = 0;
       let lastPausedRaw = -1;
@@ -711,7 +718,7 @@ export const FloatingYoutubePlayer = forwardRef<
 
       rafId = requestAnimationFrame(loop);
       return () => cancelAnimationFrame(rafId);
-    }, [open, videoId]);
+    }, [open, backgroundKeepAlive, videoId]);
 
     // Optional right-edge splitter drag so user can fine-tune docked width if desired
     const startEdgeResize = (e: React.PointerEvent<HTMLDivElement>) => {

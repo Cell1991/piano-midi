@@ -39,8 +39,9 @@ export function computeSongVelocityStats(notes: ParsedMidiNote[]): SongVelocityS
   const spread = p95 - p5;
 
   // Calibrate only when a performance has genuine dynamic contrast (spread >= 20)
-  // yet its upper/lower extremes were compressed away from full concert-grand range.
-  const needsCalibration = spread >= 20 && (p95 < 108 || p5 > 34);
+  // yet its dynamic span was compressed by an AI model (< 68 spread) — NEVER double-expand
+  // songs that already have full 70+ spread!
+  const needsCalibration = spread >= 20 && spread < 68 && (p95 < 104 || p5 > 34);
 
   return { p5, p50, p95, max, spread, needsCalibration };
 }
@@ -84,6 +85,142 @@ export function calibrateSongVelocity(
   }
 
   return Math.max(10, Math.min(127, Math.round(mapped)));
+}
+
+/**
+ * Conditions MIDI playback velocities into natural, human concert-pianist phrasing:
+ *  - Preserves macro-level song dynamics (soft intros vs loud choruses, crescendos, accents)
+ *  - Smooths erratic single-note AI transcription velocity jumps/dropoffs (e.g. 106 -> 28 -> 98)
+ *    within each same-register 450ms melodic phrase while preserving natural ±14 human nuance
+ *  - Projects the top melody voice cleanly above inner accompaniment chords
+ *  - Enforces a realistic audible floor (>= 42, melody >= 48) so soft notes stay warm & intimate
+ *    instead of disappearing into silence!
+ *  - Leaves uniform/constant-velocity MIDI files cleanly untouched.
+ */
+export function buildHumanizedPlaybackVelocities(
+  notes: ParsedMidiNote[],
+  stats?: SongVelocityStats | null
+): Uint8Array {
+  const n = notes.length;
+  const out = new Uint8Array(n);
+  if (n === 0) return out;
+
+  // Start from calibrated base velocity (for truly compressed AI tracks) or raw velocity
+  const base = new Float32Array(n);
+  let jumpSum = 0;
+  let largeJumps = 0;
+  let lowNotes = 0;
+  for (let i = 0; i < n; i++) {
+    const raw = Math.max(1, Math.min(127, notes[i].velocity || 72));
+    const v = stats?.needsCalibration ? calibrateSongVelocity(raw, stats) : raw;
+    base[i] = v;
+    if (v < 38) lowNotes++;
+    if (i > 0) {
+      const d = Math.abs(raw - Math.max(1, Math.min(127, notes[i - 1].velocity || 72)));
+      jumpSum += d;
+      if (d >= 26) largeJumps++;
+    }
+  }
+
+  // Constant-velocity or ultra-clean narrow MIDI (e.g. sheet-export MIDI all vel=80) needs no smoothing
+  const spread = stats?.spread ?? 0;
+  if (n < 6 || spread < 12) {
+    for (let i = 0; i < n; i++) {
+      out[i] = Math.max(36, Math.min(118, Math.round(base[i])));
+    }
+    return out;
+  }
+
+  const erraticRatio = largeJumps / Math.max(1, n - 1);
+  const hasErraticAiDynamics = erraticRatio >= 0.08 || lowNotes / n >= 0.05 || jumpSum / Math.max(1, n - 1) >= 12;
+
+  // Step 1: Same-register local phrase contour outlier damping (±450ms melodic window)
+  const smoothed = new Float32Array(n);
+  const winBuf: number[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const cur = notes[i];
+    const t0 = cur.startTimeMs;
+    const pitch = cur.note;
+    const track = cur.track;
+
+    if (!hasErraticAiDynamics) {
+      smoothed[i] = base[i];
+      continue;
+    }
+
+    winBuf.length = 0;
+    // Scan backwards up to 450ms
+    for (let j = i - 1; j >= 0; j--) {
+      if (t0 - notes[j].startTimeMs > 450) break;
+      if (notes[j].track === track || Math.abs(notes[j].note - pitch) <= 16) {
+        winBuf.push(base[j]);
+      }
+    }
+    winBuf.push(base[i]);
+    // Scan forwards up to 450ms
+    for (let j = i + 1; j < n; j++) {
+      if (notes[j].startTimeMs - t0 > 450) break;
+      if (notes[j].track === track || Math.abs(notes[j].note - pitch) <= 16) {
+        winBuf.push(base[j]);
+      }
+    }
+
+    if (winBuf.length >= 3) {
+      winBuf.sort((a, b) => a - b);
+      const phraseMed = winBuf[winBuf.length >> 1];
+      const diff = base[i] - phraseMed;
+      const absDiff = Math.abs(diff);
+      // Preserve natural ±12 human accents/phrasing verbatim; softly tame erratic AI spikes/drops
+      const deadzone = 12;
+      if (absDiff <= deadzone) {
+        smoothed[i] = base[i];
+      } else {
+        const damped = deadzone + (absDiff - deadzone) * 0.34;
+        smoothed[i] = phraseMed + (diff >= 0 ? damped : -damped);
+      }
+    } else {
+      smoothed[i] = base[i];
+    }
+  }
+
+  // Step 2: Pianist melodic voicing + realistic musical concert range (42..114)
+  // Soft notes remain warm & intimate (~42-54), singing melodies sit clearly (~68-92), climaxes reach ~114.
+  for (let i = 0; i < n; i++) {
+    const cur = notes[i];
+    const t0 = cur.startTimeMs;
+    const pitch = cur.note;
+
+    // Detect if this note is the top melody note in a simultaneous onset cluster (±35ms)
+    let isTopInCluster = true;
+    let clusterCount = 1;
+    for (let j = i - 1; j >= 0 && t0 - notes[j].startTimeMs <= 35; j--) {
+      clusterCount++;
+      if (notes[j].note > pitch) isTopInCluster = false;
+    }
+    for (let j = i + 1; j < n && notes[j].startTimeMs - t0 <= 35; j++) {
+      clusterCount++;
+      if (notes[j].note > pitch) isTopInCluster = false;
+    }
+
+    let v = smoothed[i];
+
+    // Gentle upward compression below 58 so whisper notes stay warm & clearly audible
+    if (v < 58) {
+      v = 42 + ((Math.max(10, v) - 10) / 48) * 16; // 10..58 -> 42..58
+    } else if (v > 110) {
+      v = 110 + (v - 110) * 0.45; // Smooth musical top ceiling (~110..117)
+    }
+
+    // Subtle right-hand melody projection when voicing chords (real pianist balance)
+    if (isTopInCluster && clusterCount >= 2 && pitch >= 57) {
+      v = Math.min(116, Math.max(52, v + 4.5));
+    }
+
+    out[i] = Math.max(40, Math.min(118, Math.round(v)));
+  }
+
+  return out;
 }
 
 /**

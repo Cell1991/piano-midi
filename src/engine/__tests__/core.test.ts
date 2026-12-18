@@ -4,6 +4,7 @@ import { MidiEngine } from '../MidiEngine';
 import { MidiPlayer } from '../MidiPlayer';
 import { MetronomeEngine } from '../MetronomeEngine';
 import {
+  buildHumanizedPlaybackVelocities,
   calibrateSongVelocity,
   computeSongVelocityStats,
   velocityToDynamicMark,
@@ -11,13 +12,23 @@ import {
 import {
   computeConcertVelocityGain,
   computePolyphonyHeadroom,
+  computeRegisterPolyphonyScale,
   computeRegisterTargetPeak,
+  computeTreblePresenceBoost,
   computeVoiceAcousticWeight,
   createStudioSoftClipCurve,
   masterDecodedSampleChannels,
   selectVelocityLayer,
 } from '../AudioEngine';
 import { parseSoundFont2 } from '../SoundFont2Parser';
+import {
+  ACOUSTIC_SPACES,
+  PIANO_VOICINGS,
+  computeSympatheticHarmonics,
+  createWarmStudioClipCurve,
+  selectDualVelocityLayers,
+  synthesizeStereoHallIR,
+} from '../StudioAcousticDSP';
 import { extractYoutubeVideoId } from '../YoutubeTranscriber';
 import { parseMidiFile } from '../MidiFileParser';
 import {
@@ -25,18 +36,41 @@ import {
   midiToVexKey,
   quantizeMidiToMeasures,
 } from '../SheetMusicQuantizer';
+import { exportScoreToMusicXml } from '../MusicXmlExporter';
+import { chordToRomanNumeral } from '../RomanNumeralAnalyzer';
+import { buildPrintLayoutItems } from '../SheetPrintExporter';
+import { Accidental, Formatter, Stave, StaveNote, Voice } from 'vexflow';
+import {
+  SMUFL_DYNAMIC_GLYPHS,
+  computeSafeDynamicPosition,
+  computeSafeHairpinLayout,
+  computeSafeOctaveBracketBaselineY,
+  computeWholeNoteTieDirection,
+  enforceCrossBarTiedAccidentals,
+  measureNoteInkBounds,
+  toClassicalAlternatingTremoloConfig,
+} from '../SmuflEngraver';
+import {
+  ALL_GARDNER_READ_LESSONS,
+  GARDNER_READ_MODULES,
+} from '../GardnerReadManual';
+import { pageToHash, parsePageFromHash } from '../../pages/router';
+import { detectSongKey } from '../KeyDetector';
 import { ParsedMidiFile } from '../../types/midi';
 import {
-  exportChordsToMidiBytes,
-  getAdvancedProgressions,
-  getChordGuidance,
-} from '../HarmonyEngine';
-import {
-  ARPEGGIO_PATTERNS,
-  PIANO_TECHNIQUES,
-  SCALES_CATALOG,
-  buildScaleMidiNotes,
-} from '../ScaleAndTechniqueEngine';
+  CHORD_QUALITIES_20,
+  CHORD_ROOTS_17,
+  KEY_SIGNATURES_TABLE,
+  PIANO_NOTION_EXERCISES_15,
+  SCALES_AND_ARPEGGIOS_24,
+  buildBookArpeggioSequence,
+  buildBookExerciseSequence,
+  buildBookScaleSequence,
+  chordVoicingsToParsedMidi,
+  practiceStepsToParsedMidi,
+  recommendChordFingerings,
+  resolveBookChord,
+} from '../PianoNotionEngine';
 
 describe('ChordDetector', () => {
   it('detects root-position triads and 7th chords', () => {
@@ -142,31 +176,113 @@ describe('MidiFileParser', () => {
     expect(totalBassSlots).toBe(32);
   });
 
-  it('generates advanced harmony guidance and round-trips exported .mid files', () => {
-    const guidance = getChordGuidance(0, 'Major');
-    expect(guidance.rootName).toBe('C');
-    expect(guidance.upgrades.length).toBeGreaterThan(0);
-    expect(guidance.approaches.length).toBeGreaterThan(0);
-    expect(guidance.destinations.length).toBeGreaterThan(0);
+  it('provides all 15 key signatures, 24 book scales, and 72 arpeggio inversions with exact RH/LH fingerings', () => {
+    expect(KEY_SIGNATURES_TABLE).toHaveLength(15);
+    expect(SCALES_AND_ARPEGGIOS_24).toHaveLength(24);
+    expect(SCALES_AND_ARPEGGIOS_24.filter((k) => k.mode === 'major')).toHaveLength(12);
+    expect(SCALES_AND_ARPEGGIOS_24.filter((k) => k.mode === 'minor')).toHaveLength(12);
 
-    const blueprints = getAdvancedProgressions(0);
-    expect(blueprints.length).toBeGreaterThanOrEqual(4);
+    // Book p. 14: F major RH scale uses 1-2-3-4-1-2-3-4 (never pinky 5 on 1-octave!)
+    const fMajor = SCALES_AND_ARPEGGIOS_24.find((k) => k.id === 'f-major')!;
+    const fSeq1 = buildBookScaleSequence(fMajor, 1);
+    expect(fSeq1.slice(0, 8).map((s) => s.rhFinger)).toEqual([1, 2, 3, 4, 1, 2, 3, 4]);
+    expect(fSeq1.slice(0, 8).map((s) => s.lhFinger)).toEqual([5, 4, 3, 2, 1, 3, 2, 1]);
 
-    const midiBytes = exportChordsToMidiBytes(blueprints[0].chords, 100);
-    const copy = new Uint8Array(midiBytes);
-    const reparsed = parseMidiFile(copy.buffer, 'exported.mid');
-    expect(reparsed.notes.length).toBeGreaterThan(10);
+    // Book p. 26: B major LH starts on 4 and enters the 2nd octave on finger 3 (not 4!)
+    const bMajor = SCALES_AND_ARPEGGIOS_24.find((k) => k.id === 'b-major')!;
+    const bSeq2 = buildBookScaleSequence(bMajor, 2);
+    expect(bSeq2.slice(0, 15).map((s) => s.lhFinger)).toEqual([
+      4, 3, 2, 1, 4, 3, 2, 1, 3, 2, 1, 4, 3, 2, 1,
+    ]);
+    expect(bSeq2.slice(0, 15).map((s) => s.rhFinger)).toEqual([
+      1, 2, 3, 1, 2, 3, 4, 1, 2, 3, 1, 2, 3, 4, 5,
+    ]);
+
+    // Book p. 6: Db major root arpeggio RH uses 4-1-2-4 (2-oct: 4-1-2-4-1-2-4)
+    const dbMajor = SCALES_AND_ARPEGGIOS_24.find((k) => k.id === 'db-major')!;
+    const dbArp2 = buildBookArpeggioSequence(dbMajor, 'root', 2);
+    expect(dbArp2.slice(0, 7).map((s) => s.rhFinger)).toEqual([4, 1, 2, 4, 1, 2, 4]);
+
+    // Verify every single one of the 24 keys × 3 arpeggio inversions generates valid sequences
+    for (const entry of SCALES_AND_ARPEGGIOS_24) {
+      expect(buildBookScaleSequence(entry, 2)).toHaveLength(29);
+      for (const inv of ['root', 'first', 'second'] as const) {
+        expect(buildBookArpeggioSequence(entry, inv, 2)).toHaveLength(13);
+      }
+    }
   });
 
-  it('includes 8 modes, melodic/harmonic minor, pentatonic, arpeggios, and techniques', () => {
-    const modes8 = SCALES_CATALOG.filter((s) => s.category === 'modes8');
-    expect(modes8).toHaveLength(8);
-    expect(SCALES_CATALOG.some((s) => s.category === 'melodic')).toBe(true);
-    expect(SCALES_CATALOG.some((s) => s.category === 'harmonic')).toBe(true);
-    expect(SCALES_CATALOG.some((s) => s.category === 'pentatonic_sym')).toBe(true);
-    expect(ARPEGGIO_PATTERNS.length).toBeGreaterThanOrEqual(5);
-    expect(PIANO_TECHNIQUES.length).toBeGreaterThanOrEqual(4);
-    expect(buildScaleMidiNotes(0, modes8[0].intervals, 4)).toEqual([60, 62, 64, 65, 67, 69, 71, 72]);
+  it('resolves all 340 book chords (17 roots x 20 qualities) with spelling, 2-hand extended voicings & fingerings', () => {
+    expect(CHORD_ROOTS_17).toHaveLength(17);
+    expect(CHORD_QUALITIES_20).toHaveLength(20);
+    expect(CHORD_ROOTS_17.length * CHORD_QUALITIES_20.length).toBe(340);
+
+    // Book p. 1 & pp. 30-31: Pop/Jazz Cm9 (C Eb G Bb D) vs C7b9 (C E G Bb Db)
+    const cm9 = resolveBookChord('C', 'm9');
+    expect(cm9.noteNames).toEqual(['C', 'E♭', 'G', 'B♭', 'D']);
+    expect(cm9.voicings).toHaveLength(3); // Full stack + 2 practical two-hand voicings
+    expect(cm9.voicings[1].isTwoHandSplit).toBe(true);
+    expect(cm9.voicings[2].isTwoHandSplit).toBe(true);
+
+    const c7b9 = resolveBookChord('C', '7b9');
+    expect(c7b9.noteNames).toEqual(['C', 'E', 'G', 'B♭', 'D♭']);
+    expect(c7b9.altName).toContain('Classical');
+
+    // Enharmonic chord spelling: C♯ aug = C♯ E♯ G𝄪 (degree steps 0, 2, 4)
+    const csAug = resolveBookChord('C#', 'aug');
+    expect(csAug.noteNames).toEqual(['C♯', 'E♯', 'G𝄪']);
+
+    // Triad & 7th chord recommended ergonomic fingerings
+    expect(recommendChordFingerings([60, 64, 67], 'rh')).toEqual([1, 3, 5]);
+    expect(recommendChordFingerings([48, 52, 55], 'lh')).toEqual([5, 3, 1]);
+    expect(recommendChordFingerings([60, 64, 67, 70], 'rh')).toEqual([1, 2, 3, 5]);
+
+    // Convert chord voicings to playable 2-track ParsedMidiFile
+    const midi = chordVoicingsToParsedMidi(cm9, 72, 'both');
+    expect(midi.tracks).toBe(2);
+    expect(midi.notes.length).toBeGreaterThan(8);
+  });
+
+  it('builds all 15 Piano Notion exercises accurately including 5/4, 9/8, 6/8, Ex.3 stretch & Ex.9-11 book formulas', () => {
+    expect(PIANO_NOTION_EXERCISES_15).toHaveLength(15);
+
+    // Ex. 1 (p. 96): 5/4 meter, 5-4-3-2-1
+    const ex1 = PIANO_NOTION_EXERCISES_15[0];
+    expect(ex1.timeSignature).toEqual([5, 4]);
+    expect(ex1.ascRhFingers).toEqual([5, 4, 3, 2, 1]);
+    expect(buildBookExerciseSequence(ex1, 'c-major').ascending).toHaveLength(7 * 5 + 1);
+
+    // Ex. 3 (p. 98): Hanon 6th stretch G4-F4-E4-D4-B3-D4-E4-F4
+    const ex3 = PIANO_NOTION_EXERCISES_15[2];
+    const ex3Seq = buildBookExerciseSequence(ex3, 'c-major');
+    expect(ex3Seq.ascending.slice(0, 8).map((s) => s.rhMidi)).toEqual([
+      67, 65, 64, 62, 59, 62, 64, 65,
+    ]);
+    expect(ex3Seq.descending.slice(0, 8).map((s) => s.rhMidi)).toEqual([
+      72, 74, 76, 77, 81, 77, 76, 74,
+    ]);
+
+    // Ex. 9, 10, 11 (pp. 104-106): verified directly against engraved pages (NOT swapped TOC!)
+    expect(PIANO_NOTION_EXERCISES_15[8].ascRhFingers).toEqual([5, 4, 5, 3, 4, 2, 3, 1]);
+    expect(PIANO_NOTION_EXERCISES_15[9].ascRhFingers).toEqual([5, 3, 1, 2, 3, 2, 3, 4]);
+    expect(PIANO_NOTION_EXERCISES_15[10].ascRhFingers).toEqual([5, 1, 2, 3, 4, 3, 2, 1]);
+
+    // Ex. 13 & 14 (pp. 108-109): 9/8 compound meter; Ex. 15 (p. 110): 6/8
+    expect(PIANO_NOTION_EXERCISES_15[12].timeSignature).toEqual([9, 8]);
+    expect(PIANO_NOTION_EXERCISES_15[13].timeSignature).toEqual([9, 8]);
+    expect(PIANO_NOTION_EXERCISES_15[14].timeSignature).toEqual([6, 8]);
+
+    // Practice MIDI export produces valid 2-track ParsedMidiFile with RH & LH tracks
+    const parsed = practiceStepsToParsedMidi({
+      title: 'Exercise 11 — C Major',
+      steps: buildBookExerciseSequence(PIANO_NOTION_EXERCISES_15[10], 'c-major').all,
+      bpm: 80,
+      handMode: 'both',
+      timeSignature: [4, 4],
+    });
+    expect(parsed.tracks).toBe(2);
+    expect(parsed.notes.some((n) => n.track === 0)).toBe(true);
+    expect(parsed.notes.some((n) => n.track === 1)).toBe(true);
   });
 
   it('parses MIDI CC64 sustain pedal events cleanly', () => {
@@ -1497,5 +1613,942 @@ describe('SheetMusicQuantizer (Behind Bars Music Theory Compliance)', () => {
     expect(loudMatches).toHaveLength(1);
     expect(loudMatches[0].leftStart).toBe(128);
     expect(loudMatches[0].rightStart).toBeNull();
+  });
+
+  it('keeps single-track monophonic vocal melodies unbroken on the Treble staff even in male vocal range (E3-G4)', () => {
+    const maleVocalSong: ParsedMidiFile = {
+      name: 'Test Song (Vocal Melody)',
+      durationMs: 2000,
+      bpm: 120,
+      timeSignature: [4, 4],
+      tracks: 1,
+      notes: [
+        { note: 52, velocity: 82, startTimeMs: 0, durationMs: 460, channel: 0, track: 0 }, // E3
+        { note: 55, velocity: 86, startTimeMs: 500, durationMs: 460, channel: 0, track: 0 }, // G3
+        { note: 60, velocity: 92, startTimeMs: 1000, durationMs: 460, channel: 0, track: 0 }, // C4
+        { note: 67, velocity: 98, startTimeMs: 1500, durationMs: 460, channel: 0, track: 0 }, // G4
+      ],
+    };
+    const measures = quantizeMidiToMeasures(maleVocalSong, 120);
+    expect(measures.length).toBeGreaterThan(0);
+    // Every note (including E3 & G3 below middle C) stays unbroken on Treble, leaving Bass empty!
+    expect(measures[0].treble.filter((e) => !e.isRest)).toHaveLength(4);
+    expect(measures[0].bass.every((e) => e.isRest)).toBe(true);
+
+    // Single-staff Vocal Melody exports cleanly to valid 1-staff MusicXML 4.0
+    const vocalXml = exportScoreToMusicXml(maleVocalSong, measures, detectSongKey(maleVocalSong));
+    expect(vocalXml).toContain('<score-partwise version="4.0">');
+    expect(vocalXml).toContain('<part-name>Vocal Melody</part-name>');
+    expect(vocalXml).not.toContain('<staves>2</staves>');
+  });
+
+  it('engraves genuine 2-voice polyphony (sustained melody over moving inner notes & sustained bass under tenor) and exports Multi-Voice MusicXML', () => {
+    const contrapuntalSong: ParsedMidiFile = {
+      name: 'Polyphonic Ballad.mid',
+      durationMs: 2000,
+      bpm: 120,
+      timeSignature: [4, 4],
+      tracks: 2,
+      notes: [
+        // Right Hand (Track 1): Sustained G5 half note (beats 0..2) over moving inner 8th notes (C4, E4, G4, E4)
+        { note: 79, velocity: 96, startTimeMs: 0, durationMs: 1000, channel: 0, track: 1 },
+        { note: 60, velocity: 68, startTimeMs: 0, durationMs: 240, channel: 0, track: 1 },
+        { note: 64, velocity: 68, startTimeMs: 250, durationMs: 240, channel: 0, track: 1 },
+        { note: 67, velocity: 68, startTimeMs: 500, durationMs: 240, channel: 0, track: 1 },
+        { note: 64, velocity: 68, startTimeMs: 750, durationMs: 240, channel: 0, track: 1 },
+        // Beat 3-4: Sustained A5 half note over F4, A4
+        { note: 81, velocity: 98, startTimeMs: 1000, durationMs: 1000, channel: 0, track: 1 },
+        { note: 65, velocity: 68, startTimeMs: 1000, durationMs: 480, channel: 0, track: 1 },
+        { note: 69, velocity: 68, startTimeMs: 1500, durationMs: 480, channel: 0, track: 1 },
+        // Left Hand (Track 0): Sustained deep C2 whole note under moving tenor G2-C3-E3-G2
+        { note: 36, velocity: 92, startTimeMs: 0, durationMs: 1950, channel: 0, track: 0 },
+        { note: 43, velocity: 72, startTimeMs: 500, durationMs: 460, channel: 0, track: 0 },
+        { note: 48, velocity: 72, startTimeMs: 1000, durationMs: 460, channel: 0, track: 0 },
+        { note: 52, velocity: 72, startTimeMs: 1500, durationMs: 460, channel: 0, track: 0 },
+      ],
+    };
+
+    const measures = quantizeMidiToMeasures(contrapuntalSong, 120);
+    expect(measures.length).toBeGreaterThan(0);
+    const bar1 = measures[0];
+
+    // Treble splits cleanly into Voice 1 (sustained G5 + A5 half notes!) & Voice 2 (inner accompaniment)
+    expect(bar1.trebleVoice2).toBeDefined();
+    expect(bar1.treble.filter((e) => !e.isRest).every((e) => e.duration === 'h')).toBe(true);
+    expect(bar1.treble.reduce((s, e) => s + e.slotCount, 0)).toBe(32);
+    expect(bar1.trebleVoice2!.reduce((s, e) => s + e.slotCount, 0)).toBe(32);
+
+    // Bass splits cleanly into Voice 1 (moving tenor) & Voice 2 (sustained C2 anchor)
+    expect(bar1.bassVoice2).toBeDefined();
+    expect(bar1.bass.reduce((s, e) => s + e.slotCount, 0)).toBe(32);
+    expect(bar1.bassVoice2!.reduce((s, e) => s + e.slotCount, 0)).toBe(32);
+
+    // MusicXML 4.0 preserves 2 staves, Voice 1 + Voice 2 backup, stem up/down, and final barline
+    const xml = exportScoreToMusicXml(contrapuntalSong, measures, detectSongKey(contrapuntalSong));
+    expect(xml).toContain('<staves>2</staves>');
+    expect(xml).toContain('<voice>1</voice>');
+    expect(xml).toContain('<voice>2</voice>');
+    expect(xml).toContain('<voice>5</voice>');
+    expect(xml).toContain('<voice>6</voice>');
+    expect(xml).toContain('<backup><duration>96</duration></backup>');
+    expect(xml).toContain('<bar-style>light-heavy</bar-style>');
+  });
+
+  it('detects 2-slash (//) 16th tremolos, 3-slash (///) fast tremolos, and paired 2-note octave/interval fingered tremolos', () => {
+    const qMs = 540; // ~111 BPM
+    const tremSong: ParsedMidiFile = {
+      name: 'Tremolo Showcase.mid',
+      durationMs: qMs * 8 + 400,
+      bpm: 60000 / qMs,
+      timeSignature: [4, 4],
+      tracks: 2,
+      notes: [
+        // Bar 1 Treble (track 1): Alternating A4 (69) <-> A5 (81) octave fingered tremolo (16 hits @ 65ms = 3-slash ///)
+        ...Array.from({ length: 16 }, (_, k) => ({
+          note: k % 2 === 0 ? 69 : 81,
+          velocity: 92,
+          startTimeMs: k * 65,
+          durationMs: 60,
+          startBeat: (k * 65) / qMs,
+          durationBeats: 60 / qMs,
+          channel: 0,
+          track: 1,
+        })),
+        // Bar 2 Bass (track 0): Sustained 16th-note driving F2 (41) repeated tremolo (12 hits @ 135ms = exact 16th -> 2-slash //)
+        ...Array.from({ length: 12 }, (_, k) => ({
+          note: 41,
+          velocity: 88,
+          startTimeMs: qMs * 4 + k * 135,
+          durationMs: 110,
+          startBeat: 4 + (k * 135) / qMs,
+          durationBeats: 110 / qMs,
+          channel: 0,
+          track: 0,
+        })),
+      ],
+    };
+
+    const bars = quantizeMidiToMeasures(tremSong, tremSong.bpm);
+    expect(bars.length).toBeGreaterThanOrEqual(2);
+
+    // Bar 1 Treble: paired alternating octave tremolo (3 slashes `///`) with start + end pair roles!
+    const pairedStarts = bars[0].treble.filter(
+      (e) => !e.isRest && e.tremolo === 3 && e.tremoloPairRole === 'start'
+    );
+    const pairedEnds = bars[0].treble.filter(
+      (e) => !e.isRest && e.tremolo === 3 && e.tremoloPairRole === 'end'
+    );
+    expect(pairedStarts.length).toBeGreaterThanOrEqual(1);
+    expect(pairedEnds.length).toBeGreaterThanOrEqual(1);
+    expect(pairedStarts[0].tremoloPairId).toBe(pairedEnds[0].tremoloPairId);
+
+    // Bar 2 Bass: measured 16th-note repeated tremolo (2 slashes `//`)!
+    const twoSlashBass = bars[1].bass.filter((e) => !e.isRest && e.tremolo === 2);
+    expect(twoSlashBass.length).toBeGreaterThanOrEqual(1);
+
+    // MusicXML exports start/stop for paired tremolo & single 2-slash tremolo cleanly
+    const xml = exportScoreToMusicXml(tremSong, bars, detectSongKey(tremSong));
+    expect(xml).toContain('<tremolo type="start">3</tremolo>');
+    expect(xml).toContain('<tremolo type="stop">3</tremolo>');
+    expect(xml).toContain('<tremolo type="single">2</tremolo>');
+  });
+
+  it('provides authentic Bravura SMuFL dynamics & classical AlternatingTremolo endpoint durations', () => {
+    expect(SMUFL_DYNAMIC_GLYPHS.fp).toBe('\uE534');
+    expect(SMUFL_DYNAMIC_GLYPHS.sfz).toBe('\uE539');
+    expect(SMUFL_DYNAMIC_GLYPHS.fff).toBe('\uE530');
+
+    const base = { clef: 'treble', keys: ['a/4'], duration: '4', stemDirection: -1, autoStem: false };
+    const halfPair = toClassicalAlternatingTremoloConfig(base, 'q', 3);
+    const wholePair = toClassicalAlternatingTremoloConfig(base, 'h', 3);
+    const quarterPair = toClassicalAlternatingTremoloConfig(base, '8', 3);
+    expect(halfPair?.duration).toBe('2');
+    expect(wholePair?.duration).toBe('1');
+    expect(quarterPair?.duration).toBe('4');
+  });
+
+  it('detects Legato Phrase Slurs, Fortepiano (fp), Tenor 8vb Vocal Clef, Breath Marks, Caesura & Section Double Barlines', () => {
+    const qMs = 500; // 120 BPM
+    // 1) Piano song: Bar 1 Fortepiano (`fp`) with smooth Legato melody phrase (slur!) + Bar 1..9 buildup -> Bar 9 silence Caesura + Double Bar -> Bar 10 loud entrance
+    const notes: ParsedMidiFile['notes'] = [
+      // Bar 1: strong Beat-1 chord (vel 110) dropping abruptly to soft legato C5->D5->E5->F5 (vel 45, 500ms overlap!)
+      { note: 60, velocity: 112, startTimeMs: 0, durationMs: 495, channel: 0, track: 1 },
+      { note: 48, velocity: 108, startTimeMs: 0, durationMs: 480, channel: 0, track: 0 },
+      { note: 62, velocity: 46, startTimeMs: 500, durationMs: 510, channel: 0, track: 1 },
+      { note: 64, velocity: 45, startTimeMs: 1000, durationMs: 510, channel: 0, track: 1 },
+      { note: 65, velocity: 44, startTimeMs: 1500, durationMs: 480, channel: 0, track: 1 },
+    ];
+    // Bars 2..8: active music so Bar 9 qualifies for Caesura + Section Double Barline
+    for (let bar = 1; bar <= 7; bar++) {
+      const t0 = bar * 2000;
+      notes.push(
+        { note: 67, velocity: 72, startTimeMs: t0, durationMs: 950, channel: 0, track: 1 },
+        { note: 64, velocity: 72, startTimeMs: t0 + 1000, durationMs: 950, channel: 0, track: 1 },
+        { note: 48, velocity: 70, startTimeMs: t0, durationMs: 1900, channel: 0, track: 0 }
+      );
+    }
+    // Bar 9 (idx 8): Half-note cadence followed by 2 full beats of complete silence (Caesura + Double Bar!)
+    notes.push(
+      { note: 60, velocity: 82, startTimeMs: 8 * 2000, durationMs: 900, channel: 0, track: 1 },
+      { note: 48, velocity: 80, startTimeMs: 8 * 2000, durationMs: 900, channel: 0, track: 0 }
+    );
+    // Bars 10..14: Explosive climax entrance (`ff`/`fff`)
+    for (let bar = 9; bar <= 13; bar++) {
+      const t0 = bar * 2000;
+      notes.push(
+        { note: 72, velocity: 118, startTimeMs: t0, durationMs: 950, channel: 0, track: 1 },
+        { note: 76, velocity: 118, startTimeMs: t0 + 1000, durationMs: 950, channel: 0, track: 1 },
+        { note: 36, velocity: 115, startTimeMs: t0, durationMs: 1900, channel: 0, track: 0 }
+      );
+    }
+
+    const exprSong: ParsedMidiFile = {
+      name: 'Expressive Phrasing.mid',
+      durationMs: 14 * 2000,
+      bpm: 120,
+      timeSignature: [4, 4],
+      tracks: 2,
+      notes,
+    };
+    const bars = quantizeMidiToMeasures(exprSong, 120);
+
+    // Fortepiano (`fp`) on Bar 1 + Legato Slur across C4->D4->E4->F4!
+    expect(bars[0].dynamic).toBe('fp');
+    expect(bars[0].treble.some((e) => e.slurStartId !== undefined)).toBe(true);
+    expect(bars[0].treble.some((e) => e.slurEndId !== undefined)).toBe(true);
+
+    // Caesura & Section Double Barline at Bar 9 (index 8) before explosive Bar 10 entrance!
+    expect(bars[8].caesuraAtEnd).toBe(true);
+    expect(bars[8].sectionBarline).toBe('double');
+
+    const exprXml = exportScoreToMusicXml(exprSong, bars, detectSongKey(exprSong));
+    expect(exprXml).toContain('<fp/>');
+    expect(exprXml).toContain('<slur type="start"');
+    expect(exprXml).toContain('<slur type="stop"');
+    expect(exprXml).toContain('<caesura/>');
+    expect(exprXml).toContain('<bar-style>light-light</bar-style>');
+
+    // 2) Single-track Male Tenor Vocal Melody -> Tenor G-clef 8vb + Breath Mark before breath rest!
+    const tenorVocal: ParsedMidiFile = {
+      name: 'Tenor Lead (Vocal Melody)',
+      durationMs: qMs * 8,
+      bpm: 120,
+      timeSignature: [4, 4],
+      tracks: 1,
+      notes: [
+        { note: 52, velocity: 82, startTimeMs: 0, durationMs: 470, channel: 0, track: 0 }, // E3
+        { note: 55, velocity: 84, startTimeMs: 500, durationMs: 470, channel: 0, track: 0 }, // G3
+        { note: 57, velocity: 86, startTimeMs: 1000, durationMs: 460, channel: 0, track: 0 }, // A3 -> breath before Beat 4 rest!
+        // Beat 4 (1500..2000ms) is a 1-beat breath rest!
+        { note: 60, velocity: 90, startTimeMs: 2000, durationMs: 470, channel: 0, track: 0 }, // C4
+        { note: 59, velocity: 88, startTimeMs: 2500, durationMs: 470, channel: 0, track: 0 }, // B3
+        { note: 55, velocity: 85, startTimeMs: 3000, durationMs: 900, channel: 0, track: 0 }, // G3
+      ],
+    };
+    const vBars = quantizeMidiToMeasures(tenorVocal, 120);
+    expect(vBars[0].trebleClef).toBe('treble_8vb');
+    expect(vBars[0].treble.some((e) => e.breathMark)).toBe(true);
+    const vXml = exportScoreToMusicXml(tenorVocal, vBars, detectSongKey(tenorVocal));
+    expect(vXml).toContain('<clef-octave-change>-1</clef-octave-change>');
+    expect(vXml).toContain('<breath-mark/>');
+  });
+
+  it('detects Quintuplets (5:4), Sextuplets (6:4), and Double Flat (bb) spelling with exact MusicXML divisions', () => {
+    // Double Flat (`bb`) spelling in true harmonic flat minor keys (Ebb4 = MIDI 62 in Gbm, Bbb3 = MIDI 57 in Dbm)
+    expect(midiToVexKey(62, true, 'Gbm')).toEqual({ key: 'ebb/4', accidental: 'bb' });
+    expect(midiToVexKey(57, true, 'Dbm')).toEqual({ key: 'bbb/3', accidental: 'bb' });
+
+    const qMs = 600; // 100 BPM
+    // Beat 1: exact 16th Quintuplet (5 notes in 1 beat = 120ms each)
+    // Beat 2: exact 16th Sextuplet (6 notes in 1 beat = 100ms each)
+    const tupletSong: ParsedMidiFile = {
+      name: 'Virtuoso Tuplets.mid',
+      durationMs: qMs * 4,
+      bpm: 100,
+      timeSignature: [4, 4],
+      tracks: 1,
+      notes: [
+        ...[60, 62, 64, 65, 67].map((note, k) => ({
+          note,
+          velocity: 88,
+          startTimeMs: k * (qMs / 5),
+          durationMs: qMs / 5 - 10,
+          startBeat: k / 5,
+          durationBeats: 0.18,
+          channel: 0,
+          track: 0,
+        })),
+        ...[69, 71, 72, 74, 76, 77].map((note, k) => ({
+          note,
+          velocity: 90,
+          startTimeMs: qMs + k * (qMs / 6),
+          durationMs: qMs / 6 - 10,
+          startBeat: 1 + k / 6,
+          durationBeats: 0.15,
+          channel: 0,
+          track: 0,
+        })),
+        { note: 79, velocity: 92, startTimeMs: qMs * 2, durationMs: qMs * 2, startBeat: 2, durationBeats: 2, channel: 0, track: 0 },
+      ],
+    };
+
+    const bars = quantizeMidiToMeasures(tupletSong, 100);
+    const quintNotes = bars[0].treble.filter((e) => e.tuplet?.numNotes === 5 && e.tuplet.notesOccupied === 4);
+    const sextNotes = bars[0].treble.filter((e) => e.tuplet?.numNotes === 6 && e.tuplet.notesOccupied === 4);
+    expect(quintNotes).toHaveLength(5);
+    expect(sextNotes).toHaveLength(6);
+
+    const xml = exportScoreToMusicXml(tupletSong, bars, detectSongKey(tupletSong));
+    expect(xml).toContain('<divisions>120</divisions>');
+    expect(xml).toContain('<actual-notes>5</actual-notes>');
+    expect(xml).toContain('<actual-notes>6</actual-notes>');
+  });
+
+  it('analyzes Roman Numeral chord functions accurately in Major & Minor keys and builds Print Multi-Measure Rest & Simile layouts', () => {
+    const keyC = { tonicPc: 0, mode: 'major' as const, vexKeySpec: 'C', displayName: 'C Major', sharpsOrFlats: 0, confidence: 1 };
+    const keyAm = { tonicPc: 9, mode: 'minor' as const, vexKeySpec: 'Am', displayName: 'A Minor', sharpsOrFlats: 0, confidence: 1 };
+
+    expect(chordToRomanNumeral('C', keyC)).toBe('I');
+    expect(chordToRomanNumeral('Am7', keyC)).toBe('vi7');
+    expect(chordToRomanNumeral('C/E', keyC)).toBe('I6');
+    expect(chordToRomanNumeral('F/G', keyC)).toBe('IV/V');
+    expect(chordToRomanNumeral('G7', keyC)).toBe('V7');
+    expect(chordToRomanNumeral('F#m7b5', keyC)).toBe('♯ivø7');
+    expect(chordToRomanNumeral('Bb', keyC)).toBe('♭VII');
+    expect(chordToRomanNumeral('Am', keyAm)).toBe('i');
+    expect(chordToRomanNumeral('F', keyAm)).toBe('VI');
+    expect(chordToRomanNumeral('G#dim7', keyAm)).toBe('vii°7');
+
+    // Print layout: 4 empty intro bars -> 1 MultiMeasureRest(4), followed by 4 identical bass-ostinato bars -> Simile (`𝄎`) on non-first system bars ONLY!
+    const restBar = (idx: number) => ({
+      measureIndex: idx,
+      startTimeMs: idx * 2000,
+      endTimeMs: (idx + 1) * 2000,
+      treble: [{ keys: ['d/5'], accidentals: [null], duration: 'w' as const, isRest: true, isWholeBarRest: true, startSlot: 0, slotCount: 32 }],
+      bass: [{ keys: ['f/3'], accidentals: [null], duration: 'w' as const, isRest: true, isWholeBarRest: true, startSlot: 0, slotCount: 32 }],
+      bassClef: 'bass' as const,
+    });
+    const ostinatoBar = (idx: number) => ({
+      measureIndex: idx,
+      startTimeMs: idx * 2000,
+      endTimeMs: (idx + 1) * 2000,
+      treble: [{ keys: ['c/5'], accidentals: [null], duration: 'h' as const, isRest: false, startSlot: 0, slotCount: 16 }, { keys: ['e/5'], accidentals: [null], duration: 'h' as const, isRest: false, startSlot: 16, slotCount: 16 }],
+      bass: [
+        { keys: ['c/3'], accidentals: [null], duration: 'q' as const, isRest: false, startSlot: 0, slotCount: 8 },
+        { keys: ['g/3'], accidentals: [null], duration: 'q' as const, isRest: false, startSlot: 8, slotCount: 8 },
+        { keys: ['c/3'], accidentals: [null], duration: 'q' as const, isRest: false, startSlot: 16, slotCount: 8 },
+        { keys: ['g/3'], accidentals: [null], duration: 'q' as const, isRest: false, startSlot: 24, slotCount: 8 },
+      ],
+      bassClef: 'bass' as const,
+    });
+
+    const layout = buildPrintLayoutItems(
+      [restBar(0), restBar(1), restBar(2), restBar(3), ostinatoBar(4), ostinatoBar(5), ostinatoBar(6), ostinatoBar(7)],
+      4
+    );
+    // 4 empty bars collapsed to 1 MultiMeasureRest + 4 ostinato bars = 5 layout items total
+    expect(layout).toHaveLength(5);
+    expect(layout[0].kind).toBe('multiRest');
+    if (layout[0].kind === 'multiRest') expect(layout[0].count).toBe(4);
+    // Item 1 = first ostinato bar (full notes); Item 2 & 3 = in-system repeats -> Simile; Item 4 = idx 4 (bar 1 of system 2!) -> NEVER simile!
+    expect(layout[1].kind === 'measure' && !layout[1].bassSimile).toBe(true);
+    expect(layout[2].kind === 'measure' && layout[2].bassSimile).toBe(true);
+    expect(layout[3].kind === 'measure' && layout[3].bassSimile).toBe(true);
+    expect(layout[4].kind === 'measure' && !layout[4].bassSimile).toBe(true);
+  });
+
+  it('replays CC64 sustain pedals (including mid-pedal seeks & quick repedals) with sub-frame glissando scheduling and non-crushing register headroom', () => {
+    // 1. MidiFileParser preserves exact 25ms syncopated repedal in rawPedalChanges while keeping merged pedalEvents for notation
+    // 480 TPQN @ 120 BPM => 1 tick = 500/480 ms (~1.0417ms). 24 ticks = 25ms quick repedal!
+    const bytes = new Uint8Array([
+      0x4d, 0x54, 0x68, 0x64,
+      0x00, 0x00, 0x00, 0x06,
+      0x00, 0x00,
+      0x00, 0x01,
+      0x01, 0xe0, // 480 TPQN
+      0x4d, 0x54, 0x72, 0x6b,
+      0x00, 0x00, 0x00, 0x1e, // length 30
+      0x00, 0xb0, 0x40, 0x7f, // tick 0: CC64 DOWN
+      0x00, 0x90, 0x3c, 0x64, // tick 0: C4 ON
+      0x83, 0x60, 0xb0, 0x40, 0x00, // tick 480 (500ms): CC64 UP
+      0x18, 0xb0, 0x40, 0x7f, // tick 504 (525ms, 25ms gap): CC64 DOWN
+      0x83, 0x60, 0x80, 0x3c, 0x00, // tick 984 (1025ms): C4 OFF
+      0x00, 0xb0, 0x40, 0x00, // tick 984: CC64 UP
+      0x00, 0xff, 0x2f, 0x00,
+    ]);
+    const parsed = parseMidiFile(bytes.buffer, 'repedal.mid');
+    // Notation merges <90ms gap into 1 clean Ped. bracket, while rawPedalChanges preserves all 4 transitions!
+    expect(parsed.pedalEvents).toHaveLength(1);
+    expect(parsed.rawPedalChanges).toHaveLength(4);
+    expect(parsed.rawPedalChanges!.map((c) => c.down)).toEqual([true, false, true, false]);
+
+    // 2. MidiPlayer replays sustain pedal, restores active sustain on mid-pedal seek, and schedules rapid glissando sub-frame offsets
+    const engine = new MidiEngine();
+    const player = new MidiPlayer(engine);
+    const noteOnLog: { note: number; delaySec: number }[] = [];
+    const sustainLog: { down: boolean; delaySec: number }[] = [];
+
+    engine.onNoteOn((note, _vel, _ts, _src, delaySec = 0) => {
+      noteOnLog.push({ note, delaySec });
+    });
+    engine.onSustain((pressed, _ts, _src, delaySec = 0) => {
+      sustainLog.push({ down: pressed, delaySec });
+    });
+
+    const glissSong: ParsedMidiFile = {
+      name: 'gliss-test.mid',
+      durationMs: 2500,
+      bpm: 120,
+      timeSignature: [4, 4],
+      tracks: 2,
+      rawPedalChanges: [
+        { timeMs: 100, down: true },
+        { timeMs: 1200, down: false },
+      ],
+      notes: [
+        // Held bass note + rapid 8ms descending high glissando inside one 32ms frame (1000..1032ms)
+        { note: 34, velocity: 104, startTimeMs: 120, durationMs: 50, channel: 0, track: 1 },
+        { note: 102, velocity: 108, startTimeMs: 1004, durationMs: 120, channel: 0, track: 0 },
+        { note: 99, velocity: 105, startTimeMs: 1012, durationMs: 120, channel: 0, track: 0 },
+        { note: 95, velocity: 100, startTimeMs: 1020, durationMs: 120, channel: 0, track: 0 },
+        { note: 92, velocity: 96, startTimeMs: 1028, durationMs: 120, channel: 0, track: 0 },
+      ],
+    };
+
+    player.loadSong(glissSong);
+    // Seek directly into the sustained glissando at 1000ms (after pedal-down at 100ms!)
+    player.seek(1000);
+    player.play();
+    // Sustain pedal MUST engage immediately because 1000ms is inside [100ms..1200ms]
+    expect(engine.sustainPedal).toBe(true);
+    expect(sustainLog[0]?.down).toBe(true);
+
+    // Advance one 32ms frame covering all 4 rapid glissando notes (1004, 1012, 1020, 1028ms)
+    const t0 = performance.now();
+    (player as unknown as { lastTickPerfMs: number }).lastTickPerfMs = t0;
+    player.tick(t0 + 32);
+
+    expect(noteOnLog.map((e) => e.note)).toEqual([102, 99, 95, 92]);
+    // Sub-frame delays preserve exact 8ms spacing instead of clumping to 0ms!
+    expect(noteOnLog[0].delaySec).toBeCloseTo(0.004, 3);
+    expect(noteOnLog[1].delaySec).toBeCloseTo(0.012, 3);
+    expect(noteOnLog[2].delaySec).toBeCloseTo(0.020, 3);
+    expect(noteOnLog[3].delaySec).toBeCloseTo(0.028, 3);
+
+    // Pause releases sustain cleanly so pedal never sticks
+    player.pause();
+    expect(engine.sustainPedal).toBe(false);
+
+    // 3. Acoustic string decay & register-aware headroom keep sustained glissandos full & luminous
+    const freshBass = computeVoiceAcousticWeight(34, 108, false, 0);
+    const agedBass = computeVoiceAcousticWeight(34, 108, false, 1.5);
+    const agedTreble = computeVoiceAcousticWeight(96, 108, false, 0.5);
+    expect(agedBass).toBeLessThan(freshBass * 0.5);
+    expect(agedTreble).toBeLessThan(0.04);
+
+    // Simulate 25 ringing glissando & bass voices under sustain: upper-register notes stay strong (>= 0.60)
+    const ringingVoices = [
+      { note: 34, velocity: 105, released: false, startedAt: 0.0 },
+      { note: 46, velocity: 102, released: false, startedAt: 0.1 },
+      { note: 53, velocity: 95, released: false, startedAt: 0.2 },
+      ...Array.from({ length: 22 }, (_, i) => ({
+        note: 72 + i,
+        velocity: 95,
+        released: false,
+        startedAt: 0.4 + i * 0.02,
+      })),
+    ];
+    const glissScaleHigh = computeRegisterPolyphonyScale(94, ringingVoices, 0, 1.1);
+    const glissScaleMid = computeRegisterPolyphonyScale(75, ringingVoices, 0, 1.1);
+    expect(glissScaleHigh).toBeGreaterThanOrEqual(0.65);
+    // Smooth octave transition (no sudden 6dB cliff around E5/D#5!)
+    expect(Math.abs(glissScaleHigh - glissScaleMid)).toBeLessThan(0.2);
+    expect(computeTreblePresenceBoost(102)).toBeGreaterThan(1.25);
+    expect(computeTreblePresenceBoost(60)).toBe(1.0);
+
+    // 4. Dead MP3 encoder padding / leading silence trimming removes 12–30ms latency per keystroke
+    //    while preserving a 1.0ms zero-click pre-roll before hammer onset
+    const sr = 48000;
+    const padded = new Float32Array(sr);
+    const padSamples = Math.round(sr * 0.025); // 25ms LAME MP3 silence padding
+    for (let i = padSamples; i < sr; i++) {
+      const t = (i - padSamples) / sr;
+      padded[i] = Math.sin(t * 2 * Math.PI * 440) * Math.exp(-t / 0.3) * 0.5;
+    }
+    const trimRes = masterDecodedSampleChannels([padded], sr, 69);
+    expect(trimRes.trimOffsetSec).toBeGreaterThan(0.022);
+    expect(trimRes.trimOffsetSec).toBeLessThan(0.025);
+  });
+
+  it('prevents engraving clutter (no chorus Tenuto spam, no LH bass-chord/mid-beam Grace Notes) and computes collision-free Dynamic/8va/Hairpin geometry', () => {
+    // 1) Uniformly loud chorus chords (vel 94 across all 4 beats) MUST NOT spam Tenuto (`-`) on every chord!
+    const chorusNotes: ParsedMidiFile['notes'] = [];
+    for (let beat = 0; beat < 4; beat++) {
+      const t = beat * 500;
+      for (const p of [69, 72, 76]) {
+        chorusNotes.push({ note: p, velocity: 94, startTimeMs: t, durationMs: 470, channel: 0, track: 1 });
+      }
+      // LH 3-note bass chord with a 45ms slightly early bass thumb -> MUST NOT attach a colliding LH grace note!
+      chorusNotes.push({ note: 45, velocity: 82, startTimeMs: t, durationMs: 460, channel: 0, track: 0 });
+      chorusNotes.push({ note: 52, velocity: 84, startTimeMs: t + 45, durationMs: 420, channel: 0, track: 0 });
+      chorusNotes.push({ note: 57, velocity: 84, startTimeMs: t + 45, durationMs: 420, channel: 0, track: 0 });
+    }
+    const chorusBar = quantizeMidiToMeasures(
+      { ...makeSong(chorusNotes, [4, 4], 120, 2000), tracks: 2 },
+      120
+    )[0];
+    expect(chorusBar.treble.filter((e) => e.tenuto).length).toBeLessThanOrEqual(1);
+    expect(chorusBar.bass.some((e) => e.graceNotes && e.graceNotes.length > 0)).toBe(false);
+
+    // 2) Mid-beam 16th + dotted-8th in the same beat MUST NEVER attach a grace note wedged inside the beam!
+    const midBeamNotes: ParsedMidiFile['notes'] = [
+      { note: 52, velocity: 84, startTimeMs: 0, durationMs: 120, channel: 0, track: 0 }, // Beat 1: 16th
+      { note: 54, velocity: 62, startTimeMs: 95, durationMs: 30, channel: 0, track: 0 }, // Flick before 2nd beamed note
+      { note: 55, velocity: 88, startTimeMs: 125, durationMs: 360, channel: 0, track: 0 }, // Beat 1.25: 8d beamed to 16th
+      { note: 52, velocity: 82, startTimeMs: 500, durationMs: 480, channel: 0, track: 0 },
+    ];
+    const midBeamBar = quantizeMidiToMeasures(makeSong(midBeamNotes, [4, 4], 120, 2000), 120)[0];
+    const beamedGraces = midBeamBar.bass.filter(
+      (e) => !e.isRest && e.slotCount <= 6 && e.graceNotes && e.graceNotes.length > 0
+    );
+    expect(beamedGraces).toHaveLength(0);
+
+    // 3) Cross-bar tied Bass chord (E3/F3 carrying into a deep Bass bar) MUST NOT toggle 8vb mid-tie
+    //    and launch E3/F3 up +12 semitones into E4/F4 (2-3 ledger lines stabbing into Treble!)
+    const tiedCarryBass: ParsedMidiFile['notes'] = [
+      { note: 48, velocity: 82, startTimeMs: 0, durationMs: 1400, channel: 0, track: 0 },
+      { note: 52, velocity: 82, startTimeMs: 1500, durationMs: 1200, channel: 0, track: 0 }, // E3 tied across barline into Bar 2!
+      { note: 53, velocity: 82, startTimeMs: 1500, durationMs: 1200, channel: 0, track: 0 }, // F3 tied across barline into Bar 2!
+      { note: 34, velocity: 90, startTimeMs: 3000, durationMs: 900, channel: 0, track: 0 }, // Bb1 deep bass
+      { note: 46, velocity: 88, startTimeMs: 3000, durationMs: 900, channel: 0, track: 0 }, // Bb2
+    ];
+    const tiedCarryBars = quantizeMidiToMeasures(makeSong(tiedCarryBass, [4, 4], 120, 4000), 120);
+    expect(tiedCarryBars[1].bassOctaveShift).toBe(0);
+    expect(tiedCarryBars[1].bass.flatMap((e) => (e.isRest ? [] : e.keys))).not.toContain('f/4');
+
+    // 4) Slightly overlapped quarter-note chords MUST NOT trigger fake 2-voice split with dangling Beat-1 rest!
+    const fakeV2Notes: ParsedMidiFile['notes'] = [
+      { note: 64, velocity: 85, startTimeMs: 0, durationMs: 620, channel: 0, track: 1 }, // E4 held 1.24 beats (human legato)
+      { note: 60, velocity: 80, startTimeMs: 500, durationMs: 420, channel: 0, track: 1 }, // C4 Beat 2
+      { note: 65, velocity: 86, startTimeMs: 500, durationMs: 460, channel: 0, track: 1 }, // F4 Beat 2
+      { note: 60, velocity: 80, startTimeMs: 1000, durationMs: 440, channel: 0, track: 1 }, // C4 Beat 3
+      { note: 67, velocity: 86, startTimeMs: 1000, durationMs: 460, channel: 0, track: 1 }, // G4 Beat 3
+      { note: 48, velocity: 80, startTimeMs: 0, durationMs: 1400, channel: 0, track: 0 },
+    ];
+    const fakeV2Bar = quantizeMidiToMeasures(
+      { ...makeSong(fakeV2Notes, [3, 4], 120, 1500), tracks: 2 },
+      120
+    )[0];
+    expect(fakeV2Bar.trebleVoice2).toBeUndefined();
+
+    // 5) Collision-free engraving coordinates on concert-piano 84px Grand Staff (Treble 114..154, Bass 238..278):
+    const trebleStave = new Stave(20, 74, 260);
+    const bassStave = new Stave(20, 198, 260);
+    expect(bassStave.getYForLine(0) - trebleStave.getYForLine(4)).toBe(84);
+
+    // 5a) Low Treble chord (F3/A3/C4) tied to Beat 3 + double barline at start ->
+    //     `pp` clears double barline AND clears BOTH the low F3 chord AND its horizontal tie arc!
+    const lowTrebleChord = new StaveNote({ clef: 'treble', keys: ['f/3', 'a/3', 'c/4'], duration: 'h', stemDirection: 1 });
+    const highTrebleStemUp = new StaveNote({ clef: 'treble', keys: ['c/5', 'g/5', 'c/6'], duration: 'h', stemDirection: 1 });
+    const lowBassAnchor = new StaveNote({ clef: 'bass', keys: ['f/2'], duration: 'h', stemDirection: 1 });
+    const tallBassUp = new StaveNote({ clef: 'bass', keys: ['f/2', 'c/3', 'a/3'], duration: 'h', stemDirection: 1 });
+    lowTrebleChord.setStave(trebleStave);
+    highTrebleStemUp.setStave(trebleStave);
+    lowBassAnchor.setStave(bassStave);
+    tallBassUp.setStave(bassStave);
+    const tv = new Voice({ numBeats: 4, beatValue: 4 }).setStrict(false).addTickables([lowTrebleChord, highTrebleStemUp]);
+    const bv = new Voice({ numBeats: 4, beatValue: 4 }).setStrict(false).addTickables([lowBassAnchor, tallBassUp]);
+    new Formatter().joinVoices([tv]).joinVoices([bv]).format([tv, bv], 210);
+
+    const dynPos = computeSafeDynamicPosition({
+      dynamicMark: 'pp',
+      measureX: 20,
+      measureWidth: 260,
+      trebleStave,
+      bassStave,
+      trebleEvents: [
+        { keys: ['f/3', 'a/3', 'c/4'], accidentals: [null, null, null], duration: 'h', isRest: false, startSlot: 0, slotCount: 16, tieToNext: true },
+        { keys: ['c/5', 'g/5', 'c/6'], accidentals: [null, null, null], duration: 'h', isRest: false, startSlot: 16, slotCount: 16 },
+      ],
+      trebleNotes: [lowTrebleChord, highTrebleStemUp],
+      bassEvents: [
+        { keys: ['f/2'], accidentals: [null], duration: 'h', isRest: false, startSlot: 0, slotCount: 16 },
+        { keys: ['f/2', 'c/3', 'a/3'], accidentals: [null, null, null], duration: 'h', isRest: false, startSlot: 16, slotCount: 16 },
+      ],
+      bassNotes: [lowBassAnchor, tallBassUp],
+      isMelodyOnly: false,
+      hasDoubleBarAtStart: true,
+    });
+    const lowChordBounds = measureNoteInkBounds(lowTrebleChord)!;
+    expect(dynPos.x).toBeGreaterThanOrEqual(38); // Strictly clear of left double barline at x=20!
+    expect(dynPos.y - 14).toBeGreaterThanOrEqual(lowChordBounds.bottomY + 6); // Clears BOTH low F3 chord & its tie arc!
+    expect(dynPos.y + 4).toBeLessThanOrEqual(bassStave.getYForLine(0)); // Bottom of `pp` strictly clears Bass staff!
+
+    // 5b) High 8va chord with tall upward Voice-1 stem -> `8va` baseline clears strictly ABOVE highest stem tip!
+    const highStemBounds = measureNoteInkBounds(highTrebleStemUp)!;
+    const oct8vaY = computeSafeOctaveBracketBaselineY(
+      [lowTrebleChord, highTrebleStemUp],
+      trebleStave,
+      'top',
+      { minY: 48, maxY: 96 }
+    );
+    expect(oct8vaY).toBeLessThanOrEqual(highStemBounds.topY - 8);
+
+    // 5c) Hairpin across a bar with dynamic & tall upward Bass stem clears BOTH dynamic & Bass stem!
+    const hpLayout = computeSafeHairpinLayout({
+      firstNote: lowBassAnchor,
+      lastNote: tallBassUp,
+      trebleStave,
+      bassStave,
+      allTrebleNotes: [lowTrebleChord, highTrebleStemUp],
+      allBassNotes: [lowBassAnchor, tallBassUp],
+      dynamicBox: dynPos,
+      isMelodyOnly: false,
+    });
+    if (hpLayout) {
+      expect(hpLayout.leftOffset).toBeGreaterThanOrEqual(20); // Starts strictly right of `pp`!
+      expect(hpLayout.baselineY + hpLayout.height * 0.5).toBeLessThanOrEqual(bassStave.getYForLine(0));
+    }
+  });
+
+  it('enforces Gardner Read Ch. 8 & 9 engraving rules (whole-note ties, cross-bar tied accidentals, system-break repeat & cautionary natural)', () => {
+    // 1) Read Ch. 8 Ex. 8-4 (p. 111): Whole notes below middle line (3) curve DOWN (+1), on/above curve UP (-1)
+    const lowWhole = new StaveNote({ clef: 'treble', keys: ['f/4'], duration: 'w' });
+    const midWhole = new StaveNote({ clef: 'treble', keys: ['b/4'], duration: 'w' });
+    const highWhole = new StaveNote({ clef: 'treble', keys: ['d/5'], duration: 'w' });
+    expect(computeWholeNoteTieDirection(lowWhole)).toBe(1);
+    expect(computeWholeNoteTieDirection(midWhole)).toBe(-1);
+    expect(computeWholeNoteTieDirection(highWhole)).toBe(-1);
+
+    // 2) Read Ch. 9 Ex. 9-14 & 9-15 (p. 131): Within same system, suppress duplicate `#` on tied F#4,
+    //    AND insert cautionary (♮) when a subsequent note in the same bar returns to F natural!
+    const prevEvents = [
+      { keys: ['f#/4'], accidentals: ['#'], duration: 'h' as const, isRest: false, startSlot: 16, slotCount: 16, tieToNext: true },
+    ];
+    const curEvents = [
+      { keys: ['f#/4'], accidentals: ['#'], duration: 'q' as const, isRest: false, startSlot: 0, slotCount: 8, tieFromPrev: true },
+      { keys: ['f/4'], accidentals: [null], duration: 'q' as const, isRest: false, startSlot: 8, slotCount: 8 },
+    ];
+    const snTied = new StaveNote({ clef: 'treble', keys: ['f#/4'], duration: 'q' });
+    const snReturnNat = new StaveNote({ clef: 'treble', keys: ['f/4'], duration: 'q' });
+    const voice = new Voice({ numBeats: 2, beatValue: 4 }).setStrict(false).addTickables([snTied, snReturnNat]);
+    Accidental.applyAccidentals([voice], 'C');
+    // Before enforcement: VexFlow put `#` on snTied and `n` on snReturnNat (actually let's also test C major where snReturnNat has no acc if stripped)
+    // Simulate bar where snReturnNat initially had no accidental (like returning to key-signature pitch)
+    snReturnNat.getModifiers().length = 0;
+    enforceCrossBarTiedAccidentals(prevEvents, curEvents, [snTied, snReturnNat], { isSystemStart: false });
+    expect(snTied.getModifiers().filter((m) => m.getCategory() === Accidental.CATEGORY)).toHaveLength(0);
+    const cautionAccs = snReturnNat.getModifiers().filter((m) => m.getCategory() === Accidental.CATEGORY) as Accidental[];
+    expect(cautionAccs).toHaveLength(1);
+    expect(cautionAccs[0].type).toBe('n');
+
+    // 3) Read Ch. 9 Ex. 9-15 (p. 131) & Ex. 9-17 (p. 132): At new system start OR 8va shift, KEEP the accidental!
+    const snSysBreak = new StaveNote({ clef: 'treble', keys: ['f#/4'], duration: 'q' });
+    const vBreak = new Voice({ numBeats: 1, beatValue: 4 }).setStrict(false).addTickables([snSysBreak]);
+    Accidental.applyAccidentals([vBreak], 'C');
+    enforceCrossBarTiedAccidentals(prevEvents, [curEvents[0]], [snSysBreak], { isSystemStart: true });
+    expect(snSysBreak.getModifiers().filter((m) => m.getCategory() === Accidental.CATEGORY)).toHaveLength(1);
+
+    // 4) Complete Gardner Read 26-chapter curriculum integrity check
+    expect(GARDNER_READ_MODULES).toHaveLength(6);
+    expect(ALL_GARDNER_READ_LESSONS.length).toBeGreaterThanOrEqual(11);
+    const uniqueFigures = new Set(ALL_GARDNER_READ_LESSONS.map((l) => l.figureId).filter(Boolean));
+    expect(uniqueFigures.size).toBe(10);
+
+    // 5) Multi-page hash router integrity
+    expect(parsePageFromHash('')).toBe('play');
+    expect(parsePageFromHash('#/')).toBe('play');
+    expect(parsePageFromHash('#/library')).toBe('library');
+    expect(parsePageFromHash('#/practice')).toBe('practice');
+    expect(parsePageFromHash('#/notation')).toBe('notation');
+    expect(parsePageFromHash('#/studio')).toBe('studio');
+    expect(parsePageFromHash('#/unknown')).toBe('play');
+    expect(pageToHash('play')).toBe('#/');
+    expect(pageToHash('notation')).toBe('#/notation');
+  });
+
+  it('synthesizes zero-DC stereo Concert Hall IRs, equal-power dual-layer velocity crossfades, and sympathetic string harmonics', () => {
+    // 1. All 4 Acoustic Spaces produce decorrelated stereo IRs with zero DC & L2-calibrated energy
+    for (const space of Object.keys(ACOUSTIC_SPACES) as Array<keyof typeof ACOUSTIC_SPACES>) {
+      const ir = synthesizeStereoHallIR(48000, space);
+      expect(ir.length).toBeGreaterThan(48000);
+      let meanL = 0;
+      let meanR = 0;
+      let sumSq = 0;
+      let diffEnergy = 0;
+      let nonFinite = 0;
+      for (let i = 0; i < ir.length; i++) {
+        const l = ir.left[i];
+        const r = ir.right[i];
+        if (!Number.isFinite(l) || !Number.isFinite(r)) nonFinite++;
+        meanL += l;
+        meanR += r;
+        sumSq += l * l + r * r;
+        const d = l - r;
+        diffEnergy += d * d;
+      }
+      expect(nonFinite).toBe(0);
+      meanL /= ir.length;
+      meanR /= ir.length;
+      const l2Norm = Math.sqrt(sumSq * 0.5);
+      expect(Math.abs(meanL)).toBeLessThan(1e-4);
+      expect(Math.abs(meanR)).toBeLessThan(1e-4);
+      expect(l2Norm).toBeGreaterThan(0.68);
+      expect(l2Norm).toBeLessThan(0.76);
+      // Stereo decorrelation: Left & Right tails must genuinely differ
+      expect(diffEnergy).toBeGreaterThan(sumSq * 0.25);
+    }
+
+    // 2. Dual-Layer Equal-Power Velocity Crossfading strictly conserves energy (g1^2 + g2^2 === 1)
+    const layers = [
+      { maxVel: 34, targetVel: 20, map: new Map([[60, 'v3']]) },
+      { maxVel: 84, targetVel: 74, map: new Map([[60, 'v9']]) },
+      { maxVel: 127, targetVel: 122, map: new Map([[60, 'v16']]) },
+    ];
+    const midBlend = selectDualVelocityLayers(47, layers)!;
+    expect(midBlend.isMultiLayer).toBe(true);
+    expect(midBlend.secondary).not.toBeNull();
+    const powerSum =
+      midBlend.primary.gain * midBlend.primary.gain +
+      midBlend.secondary!.gain * midBlend.secondary!.gain;
+    expect(powerSum).toBeCloseTo(1.0, 5);
+
+    // Snapping near an exact velocity center avoids redundant dual voice
+    const exactCenter = selectDualVelocityLayers(74, layers)!;
+    expect(exactCenter.secondary).toBeNull();
+    expect(exactCenter.primary.gain).toBe(1.0);
+
+    // 3. Sympathetic string resonance excites octave/12th harmonics when open strings or sustain active
+    const sympOpen = computeSympatheticHarmonics(48, [60, 67], false, 96);
+    expect(sympOpen.length).toBeGreaterThanOrEqual(2);
+    const sympPedal = computeSympatheticHarmonics(48, [], true, 96);
+    expect(sympPedal.length).toBeGreaterThanOrEqual(2);
+
+    // 4. Warm Studio Soft-Clipper stays strictly below ±0.95 ceiling (0.00% hard clipping)
+    const clip = createWarmStudioClipCurve(0.84, 0.95, PIANO_VOICINGS.studio_ballad.warmDrive);
+    expect(Math.max(...Array.from(clip))).toBeLessThanOrEqual(0.951);
+    expect(Math.min(...Array.from(clip))).toBeGreaterThanOrEqual(-0.951);
+
+    // 5. Humanized playback velocities tame erratic AI dropoffs (e.g. 106 -> 28 -> 98)
+    //    while preserving genuine macro verse-vs-chorus dynamics and keeping notes audible (>= 40)
+    const erraticAiNotes = [
+      // Quiet intro phrase (natural p/mp ~48-56) with an erratic drop to 20
+      ...[52, 54, 20, 50, 56, 48, 52, 50].map((v, i) => ({
+        note: 64 + (i % 4),
+        velocity: v,
+        startTimeMs: i * 180,
+        durationMs: 170,
+        channel: 0,
+        track: 1,
+      })),
+      // Expressive ballad phrase with severe AI jumpiness (106 -> 28 -> 98 -> 30 -> 92)
+      ...[106, 28, 98, 30, 92, 95, 32, 90].map((v, i) => ({
+        note: 69 + (i % 4),
+        velocity: v,
+        startTimeMs: 3000 + i * 150,
+        durationMs: 140,
+        channel: 0,
+        track: 1,
+      })),
+    ];
+    const aiStats = computeSongVelocityStats(erraticAiNotes);
+    // Already-wide 76-spread AI song must NOT be double-expanded!
+    expect(aiStats.needsCalibration).toBe(false);
+    const smoothVels = buildHumanizedPlaybackVelocities(erraticAiNotes, aiStats);
+    // Zero disappearing notes!
+    expect(Math.min(...Array.from(smoothVels))).toBeGreaterThanOrEqual(42);
+    // Erratic 28 drop between 106 & 98 is lifted smoothly into phrase contour (> 55), never vanishing
+    expect(smoothVels[9]).toBeGreaterThanOrEqual(55);
+    // Genuine macro contrast preserved: loud chorus avg > quiet intro avg by >= 20 velocity!
+    const introAvg = (smoothVels[0] + smoothVels[1] + smoothVels[3] + smoothVels[4]) / 4;
+    const chorusAvg = (smoothVels[8] + smoothVels[10] + smoothVels[12] + smoothVels[13]) / 4;
+    expect(chorusAvg - introAvg).toBeGreaterThanOrEqual(20);
+  });
+
+  it('preserves uneven sustained quiet ballad chords (no fake grace note) and sequential 32nd pickups (no fake minor-2nd chord smash)', () => {
+    // Real-world regression from ลมหนาว Bar 52 -> Bar 53 (81.63 BPM, quarterMs = 735ms):
+    // 1) Beat 2.5 (Gm9): Bb3 (vel=33, dur=1501ms) struck 15ms before F4 (vel=31, dur=1579ms) under sustain pedal.
+    //    MUST stay a sustained chord [bb/3, f/4], NEVER eat Bb3 as a slashed grace note!
+    // 2) Beat 4.67 -> 4.78: sequential pickup A3 (113ms) followed 86ms later by Bb3 (86ms) into Bar 2 downbeat A3.
+    //    MUST engrave sequentially as 30:32 [a/3] + 31:32 [bb/3] (beamed with 24:8d), NEVER smash into a fake [a/3, bb/3] chord!
+    const qMs = 735; // 81.63 BPM
+    const balladSong: ParsedMidiFile = {
+      name: 'lom-nao-bar52-regression.mid',
+      durationMs: qMs * 8,
+      tracks: 2,
+      bpm: 60000 / qMs,
+      timeSignature: [4, 4],
+      pedalEvents: [{ startTimeMs: 1150, endTimeMs: 2860 }],
+      notes: [
+        // Beat 1: Gm11/Bb
+        { note: 65, velocity: 35, startTimeMs: 0, durationMs: 251, startBeat: 0.0, durationBeats: 251 / qMs, channel: 0, track: 0 },
+        { note: 60, velocity: 37, startTimeMs: 13, durationMs: 100, startBeat: 13 / qMs, durationBeats: 100 / qMs, channel: 0, track: 0 },
+        { note: 55, velocity: 28, startTimeMs: 19, durationMs: 466, startBeat: 19 / qMs, durationBeats: 466 / qMs, channel: 0, track: 1 },
+        { note: 46, velocity: 42, startTimeMs: 31, durationMs: 449, startBeat: 31 / qMs, durationBeats: 449 / qMs, channel: 0, track: 1 },
+        { note: 62, velocity: 53, startTimeMs: 116, durationMs: 371, startBeat: 0.11, durationBeats: 371 / qMs, channel: 0, track: 0 },
+        // Beat 1.75: short chord
+        { note: 45, velocity: 35, startTimeMs: 563, durationMs: 67, startBeat: 0.72, durationBeats: 67 / qMs, channel: 0, track: 1 },
+        { note: 55, velocity: 26, startTimeMs: 574, durationMs: 67, startBeat: 0.74, durationBeats: 67 / qMs, channel: 0, track: 1 },
+        { note: 65, velocity: 39, startTimeMs: 575, durationMs: 72, startBeat: 0.74, durationBeats: 72 / qMs, channel: 0, track: 0 },
+        { note: 60, velocity: 36, startTimeMs: 578, durationMs: 47, startBeat: 0.74, durationBeats: 47 / qMs, channel: 0, track: 0 },
+        // Beat 2.5: Gm9 (Bb3 struck 15ms before F4, BOTH held ~1.5s!)
+        { note: 58, velocity: 33, startTimeMs: 1191, durationMs: 1501, startBeat: 1.57, durationBeats: 1501 / qMs, channel: 0, track: 0 },
+        { note: 65, velocity: 31, startTimeMs: 1206, durationMs: 1579, startBeat: 1.60, durationBeats: 1579 / qMs, channel: 0, track: 0 },
+        { note: 55, velocity: 27, startTimeMs: 1209, durationMs: 1528, startBeat: 1.60, durationBeats: 1528 / qMs, channel: 0, track: 1 },
+        { note: 43, velocity: 24, startTimeMs: 1223, durationMs: 1700, startBeat: 1.62, durationBeats: 1700 / qMs, channel: 0, track: 1 },
+        // Beat 4.67 -> 4.78: sequential pickup A3 (113ms) -> Bb3 (86ms), 86ms apart!
+        { note: 57, velocity: 49, startTimeMs: 2728, durationMs: 113, startBeat: 3.67, durationBeats: 113 / qMs, channel: 0, track: 0 },
+        { note: 58, velocity: 60, startTimeMs: 2814, durationMs: 86, startBeat: 3.78, durationBeats: 86 / qMs, channel: 0, track: 0 },
+        // Bar 2 Beat 1: F major resolution
+        { note: 53, velocity: 39, startTimeMs: 2945, durationMs: 2500, startBeat: 3.96, durationBeats: 3.5, channel: 0, track: 1 },
+        { note: 57, velocity: 40, startTimeMs: 2948, durationMs: 1461, startBeat: 3.97, durationBeats: 2.0, channel: 0, track: 0 },
+        { note: 41, velocity: 37, startTimeMs: 2962, durationMs: 2500, startBeat: 3.99, durationBeats: 3.5, channel: 0, track: 1 },
+        { note: 48, velocity: 31, startTimeMs: 2964, durationMs: 1465, startBeat: 3.99, durationBeats: 2.0, channel: 0, track: 1 },
+      ],
+    };
+
+    const bars = quantizeMidiToMeasures(balladSong, balladSong.bpm, true, 'F');
+    const bar1Treble = bars[0].treble;
+
+    // 1) Beat 2.5 Gm9 MUST be a sustained chord [bb/3, f/4] with ZERO fake grace note!
+    const gm9Start = bar1Treble.find((e) => !e.isRest && e.startSlot === 12);
+    expect(gm9Start).toBeDefined();
+    expect(gm9Start!.graceNotes).toBeUndefined();
+    expect(gm9Start!.keys).toEqual(['bb/3', 'f/4']);
+
+    const gm9Beat4 = bar1Treble.find((e) => !e.isRest && e.startSlot === 24);
+    expect(gm9Beat4).toBeDefined();
+    expect(gm9Beat4!.duration).toBe('8d');
+    expect(gm9Beat4!.keys).toEqual(['bb/3', 'f/4']);
+
+    // 2) Sequential A3 -> Bb3 pickup MUST engrave as two distinct 32nd notes (30:32 [a/3], 31:32 [bb/3]),
+    //    NEVER smashed together into a fake simultaneous minor-2nd chord!
+    const pickupA = bar1Treble.find((e) => !e.isRest && e.startSlot === 30);
+    const pickupBb = bar1Treble.find((e) => !e.isRest && e.startSlot === 31);
+    expect(pickupA).toMatchObject({ startSlot: 30, duration: '32', keys: ['a/3'] });
+    expect(pickupBb).toMatchObject({ startSlot: 31, duration: '32', keys: ['bb/3'] });
+
+    // 3) Measure slot total stays exact (32 slots = 4/4)
+    const totalSlots = bar1Treble.reduce((sum, e) => sum + e.slotCount, 0);
+    expect(totalSlots).toBe(32);
+  });
+
+  it('engraves rapid 64th-note rubato cadenzas with zero fake chords, respects sustain-pedal Bass durations (no fake staccato/32nd blips), and exports 64th MusicXML', () => {
+    // Real-world regression from ข้างๆ หัวใจ Bar 5 (40.82 BPM rubato cadenza, quarterMs = 1470ms):
+    // 1) Beat 1 arpeggio E5 -> A5 -> E6 -> F#6 (must NOT vanish E5/A5 into stripped grace notes or chop 606ms F#6 into 32+32r!)
+    // 2) Beat 2.5..4.0 rapid 22-note descending single-note cascade (~70-119ms/note = 64th notes @ 40.8 BPM):
+    //    MUST upgrade to 64th-note sub-grid with ZERO fake dissonant chords!
+    // 3) Bass under Ped.: G#3 (374ms), C4 (490ms), G1+G2 (178ms caught by Ped.), [G3,B3,D4] (343ms under Ped.),
+    //    and Beat 4 walkdown G3 -> F#3 -> E3 (must resolve as 16 + 16 + 8 with ZERO fake staccato and ZERO 32nd bass blips!)
+    const qMs = 1470; // 40.82 BPM
+    const cadenzaSong: ParsedMidiFile = {
+      name: 'khang-khang-bar5-regression.mid',
+      durationMs: qMs * 4 + 200,
+      tracks: 2,
+      bpm: 60000 / qMs,
+      timeSignature: [4, 4],
+      pedalEvents: [
+        { startTimeMs: 260, endTimeMs: 937 },
+        { startTimeMs: 1170, endTimeMs: 2006 },
+        { startTimeMs: 2089, endTimeMs: 5874 },
+      ],
+      notes: [
+        // Beat 1: Bass G#3 + Treble ascending arpeggio E5 -> F#4 -> A5 -> E6 -> F#6
+        { note: 56, velocity: 42, startTimeMs: 0, durationMs: 374, startBeat: 0.0, durationBeats: 374 / qMs, channel: 0, track: 1 },
+        { note: 76, velocity: 55, startTimeMs: 52, durationMs: 150, startBeat: 0.04, durationBeats: 150 / qMs, channel: 0, track: 0 },
+        { note: 66, velocity: 35, startTimeMs: 95, durationMs: 340, startBeat: 0.06, durationBeats: 340 / qMs, channel: 0, track: 1 },
+        { note: 81, velocity: 52, startTimeMs: 126, durationMs: 98, startBeat: 0.09, durationBeats: 98 / qMs, channel: 0, track: 0 },
+        { note: 88, velocity: 66, startTimeMs: 193, durationMs: 334, startBeat: 0.13, durationBeats: 334 / qMs, channel: 0, track: 0 },
+        { note: 90, velocity: 64, startTimeMs: 502, durationMs: 606, startBeat: 0.34, durationBeats: 606 / qMs, channel: 0, track: 0 },
+        // Beat 1.5: Bass C4 + Treble G#4 -> [C5,D#5] -> A5 -> D#6
+        { note: 60, velocity: 37, startTimeMs: 778, durationMs: 490, startBeat: 0.53, durationBeats: 490 / qMs, channel: 0, track: 1 },
+        { note: 68, velocity: 33, startTimeMs: 833, durationMs: 346, startBeat: 0.57, durationBeats: 346 / qMs, channel: 0, track: 0 },
+        { note: 72, velocity: 42, startTimeMs: 916, durationMs: 122, startBeat: 0.62, durationBeats: 122 / qMs, channel: 0, track: 0 },
+        { note: 75, velocity: 46, startTimeMs: 919, durationMs: 141, startBeat: 0.62, durationBeats: 141 / qMs, channel: 0, track: 0 },
+        { note: 81, velocity: 45, startTimeMs: 974, durationMs: 110, startBeat: 0.66, durationBeats: 110 / qMs, channel: 0, track: 0 },
+        { note: 87, velocity: 71, startTimeMs: 1047, durationMs: 478, startBeat: 0.71, durationBeats: 478 / qMs, channel: 0, track: 0 },
+        // Beat 2: C#6 -> B5 + Bass G1/G2 -> A5 -> 22-note 64th descending cascade
+        { note: 85, velocity: 41, startTimeMs: 1482, durationMs: 484, startBeat: 1.01, durationBeats: 484 / qMs, channel: 0, track: 0 },
+        { note: 43, velocity: 45, startTimeMs: 1972, durationMs: 159, startBeat: 1.34, durationBeats: 159 / qMs, channel: 0, track: 1 },
+        { note: 31, velocity: 41, startTimeMs: 1975, durationMs: 178, startBeat: 1.34, durationBeats: 178 / qMs, channel: 0, track: 1 },
+        { note: 83, velocity: 70, startTimeMs: 1975, durationMs: 156, startBeat: 1.34, durationBeats: 156 / qMs, channel: 0, track: 0 },
+        { note: 81, velocity: 62, startTimeMs: 2125, durationMs: 98, startBeat: 1.45, durationBeats: 98 / qMs, channel: 0, track: 0 },
+        ...[
+          [2254, 1.53, 86, 79, 65],
+          [2358, 1.60, 199, 78, 62],
+          [2444, 1.66, 80, 76, 63],
+          [2563, 1.74, 101, 74, 47],
+          [2674, 1.82, 129, 76, 65],
+          [2750, 1.87, 98, 74, 48],
+          [2824, 1.92, 95, 73, 61],
+          [2879, 1.96, 107, 71, 58],
+          [2992, 2.04, 126, 69, 69],
+          [3111, 2.12, 86, 71, 72],
+          [3213, 2.19, 110, 69, 39],
+          [3283, 2.23, 132, 67, 61],
+          [3390, 2.31, 86, 69, 52],
+          [3504, 2.38, 89, 67, 46],
+          [3601, 2.45, 83, 66, 50],
+          [3712, 2.52, 64, 64, 53],
+          [3801, 2.59, 67, 62, 45],
+          [3932, 2.68, 202, 61, 40],
+          [4012, 2.73, 107, 62, 44],
+          [4116, 2.80, 77, 64, 55],
+          [4190, 2.85, 199, 62, 64],
+          [4346, 2.96, 104, 59, 65],
+        ].map(([t, b, dur, note, vel]) => ({
+          note,
+          velocity: vel,
+          startTimeMs: t,
+          durationMs: dur,
+          startBeat: b,
+          durationBeats: dur / qMs,
+          channel: 0,
+          track: 0,
+        })),
+        // Beat 3 Bass chord [G3, B3, D4] under Ped.
+        { note: 55, velocity: 54, startTimeMs: 2925, durationMs: 110, startBeat: 1.99, durationBeats: 110 / qMs, channel: 0, track: 1 },
+        { note: 59, velocity: 55, startTimeMs: 2925, durationMs: 343, startBeat: 1.99, durationBeats: 343 / qMs, channel: 0, track: 1 },
+        { note: 62, velocity: 53, startTimeMs: 2937, durationMs: 303, startBeat: 2.00, durationBeats: 303 / qMs, channel: 0, track: 1 },
+        // Beat 4 Treble A3 + Bass walkdown G3 -> F#3 -> E3
+        { note: 57, velocity: 62, startTimeMs: 4471, durationMs: 141, startBeat: 3.04, durationBeats: 141 / qMs, channel: 0, track: 0 },
+        { note: 55, velocity: 54, startTimeMs: 4649, durationMs: 242, startBeat: 3.16, durationBeats: 242 / qMs, channel: 0, track: 1 },
+        { note: 54, velocity: 47, startTimeMs: 4900, durationMs: 364, startBeat: 3.33, durationBeats: 364 / qMs, channel: 0, track: 1 },
+        { note: 52, velocity: 40, startTimeMs: 5268, durationMs: 668, startBeat: 3.58, durationBeats: 668 / qMs, channel: 0, track: 1 },
+      ],
+    };
+
+    const bars = quantizeMidiToMeasures(cadenzaSong, cadenzaSong.bpm, false, 'B');
+    const bar = bars[0];
+
+    // 1) Exact 32-slot total in both Treble & Bass (exact 4/4 meter with 64th notes!)
+    expect(bar.treble.reduce((s, e) => s + e.slotCount, 0)).toBeCloseTo(32, 6);
+    expect(bar.bass.reduce((s, e) => s + e.slotCount, 0)).toBeCloseTo(32, 6);
+
+    // 2) ZERO fake chords across the entire 22-note descending run (slots 12..23.5)!
+    const runEvents = bar.treble.filter((e) => !e.isRest && e.startSlot >= 12 && e.startSlot < 24);
+    expect(runEvents.length).toBeGreaterThanOrEqual(22);
+    expect(runEvents.every((e) => e.keys.length === 1)).toBe(true);
+    expect(runEvents.some((e) => e.duration === '64')).toBe(true);
+
+    // 3) Beat 1 arpeggio preserved (e/5 and a/5 NOT vanished into stripped grace notes!)
+    const beat1Keys = bar.treble.filter((e) => !e.isRest && e.startSlot < 4).flatMap((e) => e.keys);
+    expect(beat1Keys).toContain('e/5');
+    expect(beat1Keys).toContain('a/5');
+    expect(beat1Keys).toContain('e/6');
+    expect(beat1Keys).toContain('f#/6');
+
+    // 4) Bass under Ped.: ZERO fake staccato dots, ZERO 32nd-note bass blips, clean 16+16+8 Beat 4 walkdown!
+    expect(bar.bass.some((e) => e.staccato || e.staccatissimo)).toBe(false);
+    expect(bar.bass.some((e) => e.duration === '32')).toBe(false);
+    const bassBeat3 = bar.bass.find((e) => !e.isRest && e.startSlot === 16);
+    expect(bassBeat3).toMatchObject({ duration: 'q', keys: ['g/3', 'b/3', 'd/4'] });
+    const bassBeat4 = bar.bass.filter((e) => !e.isRest && e.startSlot >= 24);
+    expect(bassBeat4.map((e) => `${e.startSlot}:${e.duration}`)).toEqual(['24:16', '26:16', '28:8']);
+
+    // 5) MusicXML export cleanly emits <type>64th</type> with integer divisions
+    const xml = exportScoreToMusicXml(cadenzaSong, bars, null);
+    expect(xml).toContain('<type>64th</type>');
+    expect(xml).toContain('<divisions>48</divisions>');
   });
 });

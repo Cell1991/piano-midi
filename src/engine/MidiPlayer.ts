@@ -1,9 +1,9 @@
-import { ParsedMidiFile, ParsedMidiNote, PracticeMode } from '../types/midi';
+import { ParsedMidiFile, ParsedMidiNote, ParsedPedalChange, PracticeMode } from '../types/midi';
 import { MidiEngine } from './MidiEngine';
 import { MetronomeEngine } from './MetronomeEngine';
 import {
   SongVelocityStats,
-  calibrateSongVelocity,
+  buildHumanizedPlaybackVelocities,
   computeSongVelocityStats,
 } from './DynamicsEngine';
 
@@ -15,13 +15,30 @@ export interface PlayerSnapshot {
   mode: PracticeMode;
 }
 
+function buildPedalTimeline(song: ParsedMidiFile | null): ParsedPedalChange[] {
+  if (!song) return [];
+  if (song.rawPedalChanges && song.rawPedalChanges.length > 0) {
+    return song.rawPedalChanges;
+  }
+  if (!song.pedalEvents || song.pedalEvents.length === 0) return [];
+  const changes: ParsedPedalChange[] = [];
+  for (const pe of song.pedalEvents) {
+    changes.push({ timeMs: pe.startTimeMs, down: true });
+    changes.push({ timeMs: pe.endTimeMs, down: false });
+  }
+  changes.sort((a, b) => a.timeMs - b.timeMs);
+  return changes;
+}
+
 /**
- * Low-overhead MIDI file playback engine.
- * Driven from the main animation loop (tick(now)) for tight visual sync.
+ * Low-overhead MIDI file playback engine with authentic CC64 sustain pedal replay
+ * and sample-accurate sub-frame Web Audio scheduling (keeps rapid glissandos silky smooth).
  */
 export class MidiPlayer {
   private song: ParsedMidiFile | null = null;
   private songVelocityStats: SongVelocityStats | null = null;
+  private playbackVelocities: Uint8Array = new Uint8Array(0);
+  private pedalChanges: ParsedPedalChange[] = [];
   private mode: PracticeMode = 'free';
   private playbackRate = 1.0;
 
@@ -30,9 +47,12 @@ export class MidiPlayer {
   private lastTickPerfMs = 0;
   private lastEmitPerfMs = 0;
 
-  // Indices into song.notes
+  // Indices into song.notes & pedalChanges
   private nextNoteIndex = 0;
+  private nextPedalIndex = 0;
   private activePlayerNotes = new Map<number, number>(); // note -> endTimeMs
+  private playerSustainDown = false;
+  private pendingInitialSustain = false;
 
   // Optional A-B loop bounds (ms)
   private loopStartMs: number | null = null;
@@ -61,8 +81,14 @@ export class MidiPlayer {
     this.stop();
     this.song = song;
     this.songVelocityStats = song ? computeSongVelocityStats(song.notes) : null;
+    this.playbackVelocities = song
+      ? buildHumanizedPlaybackVelocities(song.notes, this.songVelocityStats)
+      : new Uint8Array(0);
+    this.pedalChanges = buildPedalTimeline(song);
     this.currentTimeMs = 0;
     this.nextNoteIndex = 0;
+    this.nextPedalIndex = 0;
+    this.pendingInitialSustain = false;
     this.emitState();
   }
 
@@ -111,6 +137,12 @@ export class MidiPlayer {
     }
     this.isPlaying = true;
     this.lastTickPerfMs = performance.now();
+    // If user sought directly into the middle of a sustained passage (e.g. Bar 81 glissando),
+    // engage the active sustain pedal immediately on play!
+    if (this.pendingInitialSustain && this.currentTimeMs >= 0) {
+      this.setPlayerSustain(true, this.lastTickPerfMs, 0);
+      this.pendingInitialSustain = false;
+    }
     this.metronome?.stopFreeMode();
     this.metronome?.resetSongSync();
     this.emitState();
@@ -119,6 +151,7 @@ export class MidiPlayer {
   public pause(): void {
     this.isPlaying = false;
     this.releaseAllPlayerNotes();
+    this.pendingInitialSustain = this.isPedalDownAt(this.currentTimeMs);
     this.metronome?.stopFreeMode();
     this.metronome?.resetSongSync();
     this.emitState();
@@ -128,6 +161,8 @@ export class MidiPlayer {
     this.isPlaying = false;
     this.currentTimeMs = 0;
     this.nextNoteIndex = 0;
+    this.nextPedalIndex = 0;
+    this.pendingInitialSustain = false;
     this.lastLoopJumpPerfMs = 0;
     this.releaseAllPlayerNotes();
     this.metronome?.stopFreeMode();
@@ -195,6 +230,7 @@ export class MidiPlayer {
       this.currentTimeMs += drift * 0.32;
       if (this.currentTimeMs < 0) {
         this.nextNoteIndex = 0;
+        this.nextPedalIndex = 0;
       }
       if (nowPerfMs - this.lastEmitPerfMs >= 100) {
         this.lastEmitPerfMs = nowPerfMs;
@@ -207,6 +243,21 @@ export class MidiPlayer {
     if (!this.song) return;
     const clamped = Math.max(0, Math.min(this.song.durationMs, timeMs));
     this.seekRaw(clamped, performance.now());
+  }
+
+  private isPedalDownAt(timeMs: number): boolean {
+    if (timeMs < 0 || this.pedalChanges.length === 0) return false;
+    let lo = 0;
+    let hi = this.pedalChanges.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.pedalChanges[mid].timeMs <= timeMs) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo > 0 ? this.pedalChanges[lo - 1].down : false;
   }
 
   private seekRaw(timeMs: number, nowPerfMs: number): void {
@@ -229,6 +280,30 @@ export class MidiPlayer {
       }
     }
     this.nextNoteIndex = lo;
+
+    // Binary search for nextPedalIndex and restore active sustain pedal if landing mid-pedal
+    let pLo = 0;
+    let pHi = this.pedalChanges.length;
+    while (pLo < pHi) {
+      const mid = (pLo + pHi) >>> 1;
+      if (this.pedalChanges[mid].timeMs < searchTime) {
+        pLo = mid + 1;
+      } else {
+        pHi = mid;
+      }
+    }
+    this.nextPedalIndex = pLo;
+
+    const shouldBeDown = timeMs >= 0 && pLo > 0 && this.pedalChanges[pLo - 1].down;
+    if (this.isPlaying) {
+      this.pendingInitialSustain = false;
+      if (shouldBeDown) {
+        this.setPlayerSustain(true, nowPerfMs, 0);
+      }
+    } else {
+      this.pendingInitialSustain = shouldBeDown;
+    }
+
     this.lastTickPerfMs = nowPerfMs;
     this.emitState();
   }
@@ -257,7 +332,8 @@ export class MidiPlayer {
     const dt = Math.min(maxDt, Math.max(0, nowPerfMs - this.lastTickPerfMs));
     this.lastTickPerfMs = nowPerfMs;
 
-    const nextTimeMs = this.currentTimeMs + dt * this.playbackRate;
+    const frameStartMs = this.currentTimeMs;
+    const nextTimeMs = frameStartMs + dt * this.playbackRate;
 
     if (
       this.loopStartMs !== null &&
@@ -287,35 +363,88 @@ export class MidiPlayer {
     // Sync metronome to song beat grid (honoring dynamic tempo map)
     this.metronome?.syncToSongClock(nextTimeMs, this.song.bpm, true, this.song.tempoChanges);
 
-    // Release finished player notes
+    // Collect all note-offs, CC64 sustain transitions, and note-ons inside this frame
+    // and dispatch them in strict chronological order with sample-accurate sub-frame delays.
+    // This eliminates 16-33ms rAF quantization clumping during ultra-fast glissandos and
+    // preserves 20-35ms syncopated legato repedals cleanly!
+    type FrameEvent =
+      | { timeMs: number; order: 0; kind: 'off'; note: number }
+      | { timeMs: number; order: 1 | 2; kind: 'pedal'; down: boolean }
+      | { timeMs: number; order: 3; kind: 'on'; note: ParsedMidiNote; noteIndex: number };
+
+    const frameEvents: FrameEvent[] = [];
+
     for (const [note, endMs] of this.activePlayerNotes.entries()) {
       if (nextTimeMs >= endMs) {
-        this.activePlayerNotes.delete(note);
-        this.midiEngine.triggerNoteOff(note, nowPerfMs, 'player');
+        frameEvents.push({ timeMs: endMs, order: 0, kind: 'off', note });
       }
     }
 
-    // Trigger upcoming notes
-    while (this.nextNoteIndex < notes.length) {
-      const n: ParsedMidiNote = notes[this.nextNoteIndex];
-      if (n.startTimeMs > nextTimeMs) break;
+    while (this.nextPedalIndex < this.pedalChanges.length) {
+      const pc = this.pedalChanges[this.nextPedalIndex];
+      if (pc.timeMs > nextTimeMs) break;
+      frameEvents.push({
+        timeMs: pc.timeMs,
+        order: pc.down ? 2 : 1,
+        kind: 'pedal',
+        down: pc.down,
+      });
+      this.nextPedalIndex++;
+    }
 
-      // Play-along mode: play note with full calibrated concert-grand velocity expression
-      const expressiveVel = calibrateSongVelocity(n.velocity, this.songVelocityStats);
-      this.midiEngine.triggerNoteOn(n.note, expressiveVel, nowPerfMs, 'player');
-      this.activePlayerNotes.set(n.note, n.startTimeMs + n.durationMs);
+    while (this.nextNoteIndex < notes.length) {
+      const noteIdx = this.nextNoteIndex;
+      const n: ParsedMidiNote = notes[noteIdx];
+      if (n.startTimeMs > nextTimeMs) break;
+      frameEvents.push({ timeMs: n.startTimeMs, order: 3, kind: 'on', note: n, noteIndex: noteIdx });
+      const endMs = n.startTimeMs + n.durationMs;
+      if (endMs <= nextTimeMs) {
+        frameEvents.push({ timeMs: endMs, order: 0, kind: 'off', note: n.note });
+      }
       this.nextNoteIndex++;
+    }
+
+    if (frameEvents.length > 1) {
+      frameEvents.sort((a, b) => a.timeMs - b.timeMs || a.order - b.order);
+    }
+
+    const baseMs = Math.max(0, frameStartMs);
+    const invRateMs = 1 / (1000 * this.playbackRate);
+
+    for (const ev of frameEvents) {
+      const delaySec = Math.max(0, Math.min(0.08, (ev.timeMs - baseMs) * invRateMs));
+      if (ev.kind === 'off') {
+        const trackedEnd = this.activePlayerNotes.get(ev.note);
+        if (trackedEnd !== undefined && trackedEnd <= ev.timeMs + 0.5) {
+          this.activePlayerNotes.delete(ev.note);
+          this.midiEngine.triggerNoteOff(ev.note, nowPerfMs, 'player', delaySec);
+        }
+      } else if (ev.kind === 'pedal') {
+        this.setPlayerSustain(ev.down, nowPerfMs, delaySec);
+      } else {
+        const n = ev.note;
+        const expressiveVel = this.playbackVelocities[ev.noteIndex] ?? n.velocity;
+        this.midiEngine.triggerNoteOn(n.note, expressiveVel, nowPerfMs, 'player', delaySec);
+        this.activePlayerNotes.set(n.note, n.startTimeMs + n.durationMs);
+      }
     }
 
     this.currentTimeMs = nextTimeMs;
 
     if (this.currentTimeMs >= this.song.durationMs && this.activePlayerNotes.size === 0) {
       this.isPlaying = false;
+      this.setPlayerSustain(false, nowPerfMs, 0);
       this.emitState();
     } else if (nowPerfMs - this.lastEmitPerfMs >= 100) {
       this.lastEmitPerfMs = nowPerfMs;
       this.emitState();
     }
+  }
+
+  private setPlayerSustain(pressed: boolean, nowPerfMs: number, delaySec = 0): void {
+    if (this.playerSustainDown === pressed) return;
+    this.playerSustainDown = pressed;
+    this.midiEngine.triggerSustain(pressed, nowPerfMs, 'player', delaySec);
   }
 
   private releaseAllPlayerNotes(): void {
@@ -324,6 +453,10 @@ export class MidiPlayer {
       this.midiEngine.triggerNoteOff(note, now, 'player');
     }
     this.activePlayerNotes.clear();
+    if (this.playerSustainDown) {
+      this.playerSustainDown = false;
+      this.midiEngine.triggerSustain(false, now, 'player');
+    }
   }
 
   private emitState(): void {

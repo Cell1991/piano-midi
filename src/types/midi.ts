@@ -2,6 +2,10 @@ export type KeyRangePreset = '88' | '76' | '61' | '49';
 
 export type SoundPreset = 'grand' | 'steinway' | 'sf2' | 'epiano' | 'synth' | 'pad';
 
+export type PianoVoicing = 'studio_ballad' | 'concert_hall' | 'intimate_felt' | 'bright_stage';
+
+export type AcousticSpace = 'studio_room' | 'concert_hall' | 'scoring_stage' | 'cathedral';
+
 export type PracticeMode = 'free' | 'playalong';
 
 export type EffectStyle = 'minimal' | 'aurora' | 'laser' | 'sparks' | 'prism';
@@ -32,6 +36,11 @@ export interface ParsedPedalEvent {
   endTimeMs: number;
 }
 
+export interface ParsedPedalChange {
+  timeMs: number;
+  down: boolean;
+}
+
 export interface ParsedTempoEvent {
   beat: number;
   bpm: number;
@@ -45,7 +54,10 @@ export interface ParsedMidiFile {
   tracks: number;
   bpm: number;
   timeSignature: [number, number];
+  /** Merged sustain intervals for clean musical score engraving (Ped. ___ *) */
   pedalEvents?: ParsedPedalEvent[];
+  /** Exact chronological CC64 down/up transitions for expressive audio playback (preserves quick syncopated repedals) */
+  rawPedalChanges?: ParsedPedalChange[];
   tempoChanges?: ParsedTempoEvent[];
 }
 

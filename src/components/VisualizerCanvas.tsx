@@ -19,6 +19,7 @@ interface VisualizerCanvasProps {
   onUnlockAudio: () => void;
   keyboardPlayEnabled?: boolean;
   keyboardOctaveShift?: number;
+  compact?: boolean;
 }
 
 interface BarSlot {
@@ -73,6 +74,7 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = React.memo(({
   onUnlockAudio,
   keyboardPlayEnabled = false,
   keyboardOctaveShift = 0,
+  compact = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const settingsRef = useRef(settings);
@@ -152,6 +154,7 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = React.memo(({
     const keyImpact = new Float32Array(128);
     let boardEnergy = 0; // Heavy ff/fff chord & bass impact energy driving damped micro-tremor
     let horizonBloom = 0; // Warm acoustic energy bloom radiating along keyboard horizon
+    let sustainAnim = 0; // Smooth 0..1 damper-rail lift animation for Sustain Pedal (CC64)
     let tremorPhase = 0;
 
     let keyRects: KeyRect[] = [];
@@ -159,7 +162,9 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = React.memo(({
 
     const computeLayout = (width: number, height: number) => {
       const range = KEY_RANGES[settingsRef.current.keyRange];
-      const kbHeight = Math.max(105, Math.min(185, height * 0.22));
+      const kbHeight = compact
+        ? Math.max(58, Math.min(96, height * 0.23))
+        : Math.max(105, Math.min(185, height * 0.22));
       const kbTop = height - kbHeight;
 
       let whiteCount = 0;
@@ -801,7 +806,98 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = React.memo(({
         }
       }
 
-      // 6. Keyboard Horizon Hairline / Dynamic Soundboard Resonance Wave
+      // 6. Keyboard Horizon Hairline / Dynamic Soundboard Resonance Wave & Sustain Damper Rail
+      const sustainTarget = midiEngine.sustainPedal ? 1 : 0;
+      const sustainLerp = Math.min(1, dtSec * (sustainTarget > sustainAnim ? 18 : 11));
+      sustainAnim += (sustainTarget - sustainAnim) * sustainLerp;
+
+      if (!theme.transparentBg && sustainAnim > 0.01 && !compact) {
+        const railH = 16 * sustainAnim;
+        const railGrad = ctx.createLinearGradient(0, kbTop - railH, 0, kbTop);
+        railGrad.addColorStop(0, 'rgba(216, 163, 93, 0)');
+        railGrad.addColorStop(0.7, 'rgba(216, 163, 93, 0.04)');
+        railGrad.addColorStop(1, 'rgba(216, 163, 93, 0.14)');
+        ctx.save();
+        ctx.globalAlpha = sustainAnim;
+        ctx.fillStyle = railGrad;
+        ctx.fillRect(0, kbTop - railH, width, railH);
+
+        // Whisper-thin champagne-gold damper-rail hairline
+        ctx.fillStyle = '#D8A35D';
+        ctx.globalAlpha = 0.42 * sustainAnim;
+        ctx.fillRect(0, kbTop - 1, width, 1);
+
+        // Minimalist atelier Sustain Pedal indicator floating cleanly above the horizon glow
+        if (kbTop >= 56 && width >= 320) {
+          const badgeW = 76;
+          const badgeH = 26;
+          const bx = width - badgeW - 20;
+          const by = Math.max(12, kbTop - badgeH - 24) + (1 - sustainAnim) * 5;
+
+          // Subtle ambient champagne halo behind badge
+          const halo = ctx.createRadialGradient(
+            bx + badgeW * 0.5,
+            by + badgeH * 0.5,
+            4,
+            bx + badgeW * 0.5,
+            by + badgeH * 0.5,
+            badgeW * 0.72
+          );
+          halo.addColorStop(0, 'rgba(216, 163, 93, 0.12)');
+          halo.addColorStop(1, 'rgba(216, 163, 93, 0)');
+          ctx.globalAlpha = sustainAnim;
+          ctx.fillStyle = halo;
+          ctx.fillRect(bx - 16, by - 12, badgeW + 32, badgeH + 24);
+
+          // Smoked obsidian glass plate
+          ctx.globalAlpha = 0.94 * sustainAnim;
+          ctx.fillStyle = 'rgba(13, 13, 17, 0.86)';
+          drawRoundedRect(bx, by, badgeW, badgeH, 7);
+          ctx.fill();
+
+          // Hairline border + subtle top specular edge
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
+          ctx.lineWidth = 0.75;
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(245, 226, 194, 0.22)';
+          ctx.fillRect(bx + 7, by + 0.5, badgeW - 14, 0.75);
+
+          // Precision vector piano pedal silhouette (depressed brass lever)
+          const px = bx + 12;
+          const py = by + badgeH * 0.5;
+          ctx.strokeStyle = '#E5B776';
+          ctx.lineWidth = 1.5;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          // Pedal stem & depressed footplate
+          ctx.moveTo(px, py - 2.5);
+          ctx.lineTo(px + 6, py - 2.5);
+          ctx.lineTo(px + 13, py + 2.5);
+          ctx.lineTo(px + 17, py + 2.5);
+          ctx.stroke();
+          // Subtle base rail under pedal
+          ctx.strokeStyle = 'rgba(229, 183, 118, 0.35)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(px + 1, py + 5);
+          ctx.lineTo(px + 17, py + 5);
+          ctx.stroke();
+
+          // Hairline vertical divider
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+          ctx.fillRect(bx + 35, by + 6, 0.75, badgeH - 12);
+
+          // Editorial "Ped." typography
+          ctx.fillStyle = '#F3DEC0';
+          ctx.font = 'italic 500 13px Newsreader, Georgia, serif';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('Ped.', bx + 42, by + badgeH * 0.5 + 0.5);
+        }
+        ctx.restore();
+      }
+
       ctx.save();
       if (fx === 'prism' || fx === 'laser' || boardEnergy > 0.08) {
         const waveAmp =
@@ -989,7 +1085,7 @@ export const VisualizerCanvas: React.FC<VisualizerCanvasProps> = React.memo(({
       canvas.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
     };
-  }, [midiEngine, midiPlayer, onUnlockAudio]);
+  }, [midiEngine, midiPlayer, onUnlockAudio, compact]);
 
   return (
     <canvas

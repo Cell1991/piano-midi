@@ -1,16 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowCounterClockwise,
   ArrowLeft,
+  ArrowsClockwise,
   Check,
-  Download,
-  Loader2,
-  Pencil,
-  RefreshCw,
-  RotateCcw,
+  CircleNotch,
+  DownloadSimple,
+  FileAudio,
+  PencilSimple,
   Star,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+  Trash,
+  UploadSimple,
+  YoutubeLogo,
+} from '@phosphor-icons/react';
 import {
   LibrarySong,
   LibraryStats,
@@ -23,17 +25,20 @@ import {
 import { YoutubeTranscribeMode } from '../engine/YoutubeTranscriber';
 
 type LibraryView = 'all' | 'favorites' | 'trash';
+export type LibrarySourceFilter = 'all' | 'youtube' | 'upload' | 'harmony_export';
 
 interface SongLibrarySectionProps {
   activeSongId: string | null;
   hasActiveSong?: boolean;
   searchQuery: string;
+  sourceFilter?: LibrarySourceFilter;
   refreshKey: number;
   disabled?: boolean;
   onSelectLibrarySong: (song: LibrarySong) => Promise<void>;
   onRetranscribeYoutube: (url: string, mode: YoutubeTranscribeMode) => void;
   onUploadMidiClick: () => void;
   onSwitchFreePlay?: () => void;
+  fullPage?: boolean;
 }
 
 function formatDuration(ms: number): string {
@@ -47,12 +52,14 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
   activeSongId,
   hasActiveSong = false,
   searchQuery,
+  sourceFilter = 'all',
   refreshKey,
   disabled = false,
   onSelectLibrarySong,
   onRetranscribeYoutube,
   onUploadMidiClick,
   onSwitchFreePlay,
+  fullPage = false,
 }) => {
   const [view, setView] = useState<LibraryView>('all');
   const [songs, setSongs] = useState<LibrarySong[]>([]);
@@ -78,6 +85,7 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
     try {
       const res = await fetchLibrarySongs({
         q: trimmedQuery,
+        source: sourceFilter === 'all' ? undefined : sourceFilter,
         favorites: view === 'favorites',
         trash: view === 'trash',
       });
@@ -88,7 +96,7 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [view, trimmedQuery]);
+  }, [view, trimmedQuery, sourceFilter]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -182,49 +190,53 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
   const showTrashToggle = (stats?.trash_count ?? 0) > 0 || view === 'trash';
 
   return (
-    <div>
+    <div className={`bg-white text-[#161614] ${fullPage ? 'flex min-h-0 flex-1 flex-col' : ''}`}>
       {/* Contextual Sub-header ONLY when inside Trash or Favorites view */}
       {view !== 'all' && (
-        <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-2.5">
+        <div className="flex items-center justify-between border-b border-black/[0.07] bg-[#F7F6F2] px-5 py-2.5">
           <button
             type="button"
             onClick={() => {
               setView('all');
               setEditingId(null);
             }}
-            className="flex items-center gap-1.5 text-[13px] font-medium text-[#B8B5AE] transition hover:text-[#F4F1EA]"
+            className="flex items-center gap-1.5 text-[13px] font-medium text-[#52514C] transition hover:text-[#161614]"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
+            <ArrowLeft size={14} weight="regular" />
             <span>Back to Library</span>
           </button>
-          <span className="text-[13px] font-medium text-[#8A8883]">
+          <span className="text-[12.5px] font-semibold uppercase tracking-[0.06em] text-[#787670]">
             {view === 'trash' ? 'Trash' : 'Favorites'}
           </span>
         </div>
       )}
 
       {error && (
-        <div className="flex items-center justify-between gap-3 border-b border-rose-500/20 bg-rose-500/[0.06] px-5 py-2.5 text-[13px] text-rose-300">
+        <div className="flex items-center justify-between gap-3 border-b border-rose-200 bg-rose-50 px-5 py-3 text-[13px] text-rose-800">
           <span>{error}</span>
           <button
             type="button"
             onClick={() => void loadLibrary()}
-            className="shrink-0 font-medium text-rose-200 underline underline-offset-2 hover:text-white"
+            className="shrink-0 font-semibold text-rose-900 underline underline-offset-2 hover:text-rose-700"
           >
             Retry
           </button>
         </div>
       )}
 
-      {/* Calm, Flush-Left Song List (Zero Empty Indent Gutter) */}
-      <div className="minimal-scroll max-h-[340px] overflow-y-auto px-2.5 py-2.5">
+      {/* Clean, Airy Repertoire Rows */}
+      <div
+        className={`gallery-scroll px-3 py-2.5 ${
+          fullPage ? 'min-h-0 flex-1 overflow-y-auto' : 'max-h-[340px] overflow-y-auto'
+        }`}
+      >
         {loading && songs.length === 0 ? (
-          <div className="flex items-center justify-center gap-2 py-10 text-[13.5px] text-[#8A8883]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#D8A35D]" />
+          <div className="flex items-center justify-center gap-2 py-12 text-[14px] text-[#787670]">
+            <CircleNotch size={17} weight="bold" className="animate-spin text-[#9A5B13]" />
             <span>Loading song library...</span>
           </div>
         ) : songs.length === 0 ? (
-          <div className="px-4 py-10 text-center text-[13.5px] text-[#8A8883]">
+          <div className="px-4 py-12 text-center text-[14px] text-[#787670]">
             {view === 'trash'
               ? 'Trash is empty'
               : view === 'favorites'
@@ -234,7 +246,7 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
                   : 'No songs yet — paste a YouTube link above or import a .mid file below'}
           </div>
         ) : (
-          <div className="space-y-0.5">
+          <div className="divide-y divide-black/[0.045]">
             {songs.map((song) => {
               const isActive = activeSongId === song.id;
               const isEditing = editingId === song.id;
@@ -242,14 +254,14 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
               return (
                 <div
                   key={song.id}
-                  className={`group relative overflow-hidden rounded-xl transition ${
+                  className={`group relative overflow-hidden rounded-xl transition-colors ${
                     isActive
-                      ? 'bg-[#212128] shadow-[inset_2px_0_0_0_#D8A35D]'
-                      : 'hover:bg-[#1B1B21]'
+                      ? 'bg-[#F4F2EC] shadow-[inset_3px_0_0_0_#9A5B13]'
+                      : 'hover:bg-[#F7F6F2]'
                   }`}
                 >
-                  <div className="relative flex items-center justify-between gap-3 px-3.5 py-3">
-                    {/* Song Title (Crisp Flush-Left) */}
+                  <div className="relative flex items-center justify-between gap-3 px-4 py-3.5">
+                    {/* Song Title (Crisp Flush-Left, Full Thai + Latin Legibility) */}
                     <button
                       type="button"
                       disabled={disabled || view === 'trash' || loadingSongId === song.id}
@@ -259,37 +271,54 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
                     >
                       <div className="flex items-center gap-2">
                         {song.is_favorite && view !== 'trash' && (
-                          <Star className="h-3.5 w-3.5 shrink-0 fill-[#D8A35D] text-[#D8A35D]" />
+                          <Star size={14} weight="fill" className="shrink-0 text-[#9A5B13]" />
                         )}
                         <span
-                          className={`truncate text-[14.5px] font-medium leading-snug ${
-                            isActive ? 'text-[#FAF8F4]' : 'text-[#EAE7E0] group-hover:text-[#FAF8F4]'
+                          className={`truncate text-[15px] leading-[1.5] ${
+                            isActive
+                              ? 'font-semibold text-[#161614]'
+                              : 'font-medium text-[#242320] group-hover:text-[#161614]'
                           }`}
                         >
                           {song.title}
                         </span>
                         {loadingSongId === song.id && (
-                          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#D8A35D]" />
+                          <CircleNotch size={15} weight="bold" className="shrink-0 animate-spin text-[#9A5B13]" />
                         )}
                       </div>
-                      {(song.artist || song.tags.length > 0 || song.memo) && (
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[12.5px] text-[#8A8883]">
-                          {song.artist && (
-                            <span className="max-w-[180px] truncate text-[#A8A59E]">
-                              {song.artist}
-                            </span>
-                          )}
-                          {song.tags.map((t) => (
-                            <span key={t.id}>#{t.name}</span>
-                          ))}
-                          {song.memo && <span className="truncate italic">{song.memo}</span>}
-                        </div>
-                      )}
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-[#787670]">
+                        {song.source_type === 'youtube' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700 ring-1 ring-inset ring-rose-200/70">
+                            <YoutubeLogo size={11} weight="fill" />
+                            <span>YouTube</span>
+                          </span>
+                        ) : song.source_type === 'harmony_export' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-[#854D0E] ring-1 ring-inset ring-amber-200/80">
+                            <span>Harmony</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-black/[0.045] px-2 py-0.5 text-[11px] font-medium text-[#52514C]">
+                            <FileAudio size={11} weight="regular" />
+                            <span>.mid</span>
+                          </span>
+                        )}
+                        {song.artist && (
+                          <span className="max-w-[200px] truncate font-medium text-[#5A5853]">
+                            {song.artist}
+                          </span>
+                        )}
+                        {song.tags.map((t) => (
+                          <span key={t.id} className="rounded bg-black/[0.04] px-1.5 py-0.5 text-[11.5px]">
+                            #{t.name}
+                          </span>
+                        ))}
+                        {song.memo && <span className="truncate italic">{song.memo}</span>}
+                      </div>
                     </button>
 
-                    {/* Right Side: Quiet Duration */}
+                    {/* Right Side: Quiet Tabular Duration */}
                     <span
-                      className={`shrink-0 font-mono text-[13px] tabular-nums text-[#8A8883] transition-opacity duration-150 ${
+                      className={`shrink-0 font-mono text-[13px] tabular-nums text-[#787670] transition-opacity duration-150 ${
                         isEditing || view === 'trash'
                           ? 'pointer-events-none opacity-0'
                           : 'group-hover:opacity-0'
@@ -298,122 +327,120 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
                       {formatDuration(song.duration_ms)}
                     </span>
 
-                    {/* Hover / Trash Action Tray with opaque matching backdrop + smooth left feather mask */}
+                    {/* Hover / Trash Action Tray with Matching Light Feather Mask */}
                     <div
-                      className={`absolute inset-y-0 right-0 flex items-center gap-0.5 pl-9 pr-2.5 transition-opacity duration-150 ${
+                      className={`absolute inset-y-0 right-0 flex items-center gap-0.5 pl-10 pr-3 transition-opacity duration-150 ${
                         isActive
-                          ? 'bg-[linear-gradient(to_right,transparent_0%,#212128_32px,#212128_100%)]'
+                          ? 'bg-[linear-gradient(to_right,transparent_0%,#F4F2EC_32px,#F4F2EC_100%)]'
                           : view === 'trash' || isEditing
-                            ? 'bg-[linear-gradient(to_right,transparent_0%,#111115_32px,#111115_100%)] group-hover:bg-[linear-gradient(to_right,transparent_0%,#1B1B21_32px,#1B1B21_100%)]'
-                            : 'bg-[linear-gradient(to_right,transparent_0%,#1B1B21_32px,#1B1B21_100%)]'
+                            ? 'bg-[linear-gradient(to_right,transparent_0%,#FFFFFF_32px,#FFFFFF_100%)] group-hover:bg-[linear-gradient(to_right,transparent_0%,#F7F6F2_32px,#F7F6F2_100%)]'
+                            : 'bg-[linear-gradient(to_right,transparent_0%,#F7F6F2_32px,#F7F6F2_100%)]'
                       } ${
                         isEditing || view === 'trash'
                           ? 'opacity-100'
                           : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100'
                       }`}
                     >
-                        {view === 'trash' ? (
-                          <>
+                      {view === 'trash' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleRestore(song)}
+                            className="flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-[12.5px] font-medium text-[#161614] shadow-[0_1px_2px_rgba(22,22,20,0.08)] ring-1 ring-inset ring-black/[0.08] transition hover:bg-[#FAF9F6]"
+                            title="Restore to library"
+                          >
+                            <ArrowCounterClockwise size={14} weight="regular" />
+                            <span>Restore</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(song, true)}
+                            className="rounded-full p-2 text-[#787670] transition hover:bg-rose-100 hover:text-rose-700"
+                            title="Delete permanently"
+                          >
+                            <Trash size={15} weight="regular" />
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleFavorite(song)}
+                            className={`rounded-full p-2 transition ${
+                              song.is_favorite
+                                ? 'text-[#9A5B13] hover:bg-black/[0.05]'
+                                : 'text-[#787670] hover:bg-black/[0.05] hover:text-[#9A5B13]'
+                            }`}
+                            title={song.is_favorite ? 'Remove from favorites' : 'Add to favorites'}
+                          >
+                            <Star size={16} weight={song.is_favorite ? 'fill' : 'regular'} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => (isEditing ? setEditingId(null) : startEdit(song))}
+                            className={`rounded-full p-2 transition ${
+                              isEditing
+                                ? 'bg-[#161614] text-white'
+                                : 'text-[#787670] hover:bg-black/[0.05] hover:text-[#161614]'
+                            }`}
+                            title="Edit song details"
+                          >
+                            <PencilSimple size={16} weight="regular" />
+                          </button>
+                          {song.source_type === 'youtube' && song.youtube_url && (
                             <button
                               type="button"
-                              onClick={() => void handleRestore(song)}
-                              className="flex items-center gap-1.5 rounded-lg bg-white/[0.10] px-3 py-1.5 text-[13px] font-medium text-[#F4F1EA] transition hover:bg-white/[0.16]"
-                              title="Restore to library"
+                              disabled={disabled}
+                              onClick={() =>
+                                onRetranscribeYoutube(
+                                  song.youtube_url!,
+                                  song.ai_mode ?? 'piano_vocal'
+                                )
+                              }
+                              className="rounded-full p-2 text-[#787670] transition hover:bg-black/[0.05] hover:text-[#161614] disabled:opacity-40"
+                              title="Re-transcribe from YouTube"
                             >
-                              <RotateCcw className="h-3.5 w-3.5" />
-                              <span>Restore</span>
+                              <ArrowsClockwise size={16} weight="regular" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDelete(song, true)}
-                              className="rounded-lg p-1.5 text-[#8A8883] transition hover:bg-rose-500/15 hover:text-rose-400"
-                              title="Delete permanently"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleFavorite(song)}
-                              className={`rounded-lg p-1.5 transition ${
-                                song.is_favorite
-                                  ? 'text-[#D8A35D] hover:bg-white/[0.08]'
-                                  : 'text-[#8A8883] hover:bg-white/[0.08] hover:text-[#D8A35D]'
-                              }`}
-                              title={song.is_favorite ? 'Remove from favorites' : 'Add to favorites'}
-                            >
-                              <Star
-                                className={`h-4 w-4 ${song.is_favorite ? 'fill-current' : ''}`}
-                              />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => (isEditing ? setEditingId(null) : startEdit(song))}
-                              className={`rounded-lg p-1.5 transition ${
-                                isEditing
-                                  ? 'bg-[#EFECE6] text-[#0D0D0F]'
-                                  : 'text-[#8A8883] hover:bg-white/[0.08] hover:text-[#F4F1EA]'
-                              }`}
-                              title="Edit song details"
-                            >
-                              <Pencil className="h-4 w-4" />
-                            </button>
-                            {song.source_type === 'youtube' && song.youtube_url && (
-                              <button
-                                type="button"
-                                disabled={disabled}
-                                onClick={() =>
-                                  onRetranscribeYoutube(
-                                    song.youtube_url!,
-                                    song.ai_mode ?? 'piano_vocal'
-                                  )
-                                }
-                                className="rounded-lg p-1.5 text-[#8A8883] transition hover:bg-white/[0.08] hover:text-[#F4F1EA] disabled:opacity-40"
-                                title="Re-transcribe from YouTube"
-                              >
-                                <RefreshCw className="h-4 w-4" />
-                              </button>
-                            )}
-                            <a
-                              href={getLibraryDownloadUrl(song.id)}
-                              download={`${song.title}.mid`}
-                              className="rounded-lg p-1.5 text-[#8A8883] transition hover:bg-white/[0.08] hover:text-[#F4F1EA]"
-                              title="Download .mid file"
-                            >
-                              <Download className="h-4 w-4" />
-                            </a>
-                            <button
-                              type="button"
-                              onClick={() => void handleDelete(song, false)}
-                              className="rounded-lg p-1.5 text-[#8A8883] transition hover:bg-rose-500/15 hover:text-rose-400"
-                              title="Move to trash"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </>
-                        )}
+                          )}
+                          <a
+                            href={getLibraryDownloadUrl(song.id)}
+                            download={`${song.title}.mid`}
+                            className="rounded-full p-2 text-[#787670] transition hover:bg-black/[0.05] hover:text-[#161614]"
+                            title="Download .mid file"
+                          >
+                            <DownloadSimple size={16} weight="regular" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(song, false)}
+                            className="rounded-full p-2 text-[#787670] transition hover:bg-rose-100 hover:text-rose-700"
+                            title="Move to trash"
+                          >
+                            <Trash size={16} weight="regular" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
 
                   {/* Inline Editor */}
                   {isEditing && (
-                    <div className="space-y-2 border-t border-white/[0.07] bg-[#0B0B0D]/75 px-3.5 py-3 text-[13px]">
+                    <div className="space-y-2.5 border-t border-black/[0.07] bg-[#F7F6F2] px-4 py-3.5 text-[13px]">
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         <input
                           type="text"
                           value={editTitle}
                           onChange={(e) => setEditTitle(e.target.value)}
                           placeholder="Song title"
-                          className="rounded-lg border border-white/[0.10] bg-[#141418] px-2.5 py-1.5 text-[13px] text-[#F4F1EA] outline-none focus:border-[#D8A35D]/50"
+                          className="rounded-lg bg-white px-3 py-2 text-[13.5px] text-[#161614] ring-1 ring-inset ring-black/[0.10] outline-none focus:ring-[#161614]/40"
                         />
                         <input
                           type="text"
                           value={editArtist}
                           onChange={(e) => setEditArtist(e.target.value)}
                           placeholder="Artist (optional)"
-                          className="rounded-lg border border-white/[0.10] bg-[#141418] px-2.5 py-1.5 text-[13px] text-[#F4F1EA] outline-none focus:border-[#D8A35D]/50"
+                          className="rounded-lg bg-white px-3 py-2 text-[13.5px] text-[#161614] ring-1 ring-inset ring-black/[0.10] outline-none focus:ring-[#161614]/40"
                         />
                       </div>
                       <div className="grid grid-cols-3 gap-2">
@@ -424,14 +451,14 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
                           value={editBpm}
                           onChange={(e) => setEditBpm(e.target.value)}
                           placeholder={`BPM (${Math.round(song.bpm)})`}
-                          className="rounded-lg border border-white/[0.10] bg-[#141418] px-2.5 py-1.5 font-mono text-[13px] text-[#F4F1EA] outline-none focus:border-[#D8A35D]/50"
+                          className="rounded-lg bg-white px-3 py-2 font-mono text-[13.5px] text-[#161614] ring-1 ring-inset ring-black/[0.10] outline-none focus:ring-[#161614]/40"
                         />
                         <input
                           type="text"
                           value={editTags}
                           onChange={(e) => setEditTags(e.target.value)}
                           placeholder="Tags e.g. Jazz, Practice"
-                          className="col-span-2 rounded-lg border border-white/[0.10] bg-[#141418] px-2.5 py-1.5 text-[13px] text-[#F4F1EA] outline-none focus:border-[#D8A35D]/50"
+                          className="col-span-2 rounded-lg bg-white px-3 py-2 text-[13.5px] text-[#161614] ring-1 ring-inset ring-black/[0.10] outline-none focus:ring-[#161614]/40"
                         />
                       </div>
                       <input
@@ -439,13 +466,13 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
                         value={editMemo}
                         onChange={(e) => setEditMemo(e.target.value)}
                         placeholder="Practice note (e.g. Tricky run at bar 62)"
-                        className="w-full rounded-lg border border-white/[0.10] bg-[#141418] px-2.5 py-1.5 text-[13px] text-[#F4F1EA] outline-none focus:border-[#D8A35D]/50"
+                        className="w-full rounded-lg bg-white px-3 py-2 text-[13.5px] text-[#161614] ring-1 ring-inset ring-black/[0.10] outline-none focus:ring-[#161614]/40"
                       />
-                      <div className="flex justify-end gap-1.5 pt-0.5">
+                      <div className="flex justify-end gap-2 pt-0.5">
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          className="rounded-lg px-3 py-1.5 text-[13px] text-[#9A9892] hover:bg-white/[0.06] hover:text-[#F4F1EA]"
+                          className="rounded-full px-3.5 py-1.5 text-[13px] font-medium text-[#6B6963] hover:bg-black/[0.05] hover:text-[#161614]"
                         >
                           Cancel
                         </button>
@@ -453,12 +480,12 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
                           type="button"
                           disabled={savingEdit || !editTitle.trim()}
                           onClick={() => void handleSaveEdit(song.id)}
-                          className="flex items-center gap-1 rounded-lg bg-[#EFECE6] px-3.5 py-1.5 text-[13px] font-semibold text-[#0D0D0F] hover:bg-white disabled:opacity-40"
+                          className="flex items-center gap-1.5 rounded-full bg-[#161614] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[#2C2C29] disabled:opacity-40"
                         >
                           {savingEdit ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <CircleNotch size={14} weight="bold" className="animate-spin" />
                           ) : (
-                            <Check className="h-3.5 w-3.5" />
+                            <Check size={14} weight="bold" />
                           )}
                           <span>Save</span>
                         </button>
@@ -472,25 +499,25 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
         )}
       </div>
 
-      {/* Quiet Single-Line Footer: Import .mid on left, optional Favorites/Trash only when relevant */}
-      <div className="flex items-center justify-between gap-3 border-t border-white/[0.07] bg-white/[0.015] px-5 py-3 text-[13px]">
+      {/* Quiet Single-Line Footer */}
+      <div className="flex items-center justify-between gap-3 border-t border-black/[0.07] bg-[#FAF9F6] px-5 py-3 text-[13px]">
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={onUploadMidiClick}
-            className="flex items-center gap-2 font-medium text-[#B8B5AE] transition hover:text-[#F4F1EA]"
+            className="flex items-center gap-2 font-medium text-[#52514C] transition hover:text-[#161614]"
           >
-            <Upload className="h-3.5 w-3.5" />
+            <UploadSimple size={15} weight="regular" />
             <span>Import .mid</span>
           </button>
 
           {hasActiveSong && onSwitchFreePlay && (
             <>
-              <span className="text-white/15">·</span>
+              <span className="text-black/15">·</span>
               <button
                 type="button"
                 onClick={onSwitchFreePlay}
-                className="font-medium text-[#8A8883] transition hover:text-[#F4F1EA]"
+                className="font-medium text-[#787670] transition hover:text-[#161614]"
               >
                 Free Play
               </button>
@@ -498,7 +525,7 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-4">
           {showFavoritesToggle && (
             <button
               type="button"
@@ -508,11 +535,11 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
               }}
               className={`flex items-center gap-1.5 font-medium transition ${
                 view === 'favorites'
-                  ? 'text-[#E4B676]'
-                  : 'text-[#8A8883] hover:text-[#F4F1EA]'
+                  ? 'text-[#9A5B13]'
+                  : 'text-[#6B6963] hover:text-[#161614]'
               }`}
             >
-              <Star className={`h-3.5 w-3.5 ${view === 'favorites' ? 'fill-current' : ''}`} />
+              <Star size={14} weight={view === 'favorites' ? 'fill' : 'regular'} />
               <span>Favorites</span>
             </button>
           )}
@@ -526,8 +553,8 @@ export const SongLibrarySection: React.FC<SongLibrarySectionProps> = ({
               }}
               className={`font-medium transition ${
                 view === 'trash'
-                  ? 'text-[#F4F1EA]'
-                  : 'text-[#7A7873] hover:text-[#D2CFC8]'
+                  ? 'text-[#161614] underline underline-offset-4'
+                  : 'text-[#787670] hover:text-[#161614]'
               }`}
             >
               Trash ({stats?.trash_count ?? 0})

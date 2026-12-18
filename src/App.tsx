@@ -1,23 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MotionConfig, motion } from 'framer-motion';
 import {
-  ArrowRight,
-  Check,
-  ChevronDown,
+  BookOpenText,
+  Books,
+  Broadcast,
+  CircleNotch,
   Eye,
-  EyeOff,
-  Loader2,
-  Music,
-  RotateCcw,
-  Search,
-  Upload,
-  Volume2,
-  VolumeX,
-  X,
-  Youtube,
-} from 'lucide-react';
+  EyeSlash,
+  Faders,
+  MusicNote,
+  PianoKeys,
+  Play as PlayIcon,
+  SpeakerHigh,
+  SpeakerSlash,
+} from '@phosphor-icons/react';
 import { MidiEngine } from './engine/MidiEngine';
-import { AudioEngine, SampleLoadStatus, SoundFontInfo } from './engine/AudioEngine';
+import {
+  AudioEngine,
+  AudioLatencyMode,
+  SampleLoadStatus,
+  SoundFontInfo,
+} from './engine/AudioEngine';
 import { MetronomeEngine } from './engine/MetronomeEngine';
+import { NativeAudioBridge, NativeAudioStatus } from './engine/NativeAudioBridge';
 import { MidiPlayer, PlayerSnapshot } from './engine/MidiPlayer';
 import { detectChord } from './engine/ChordDetector';
 import { parseMidiFile } from './engine/MidiFileParser';
@@ -29,24 +34,33 @@ import {
 } from './engine/settingsStorage';
 import { KEYBOARD_CODE_MAP } from './engine/keyboardMap';
 import {
+  AcousticSpace,
   ChordResult,
   MidiDeviceInfo,
   ParsedMidiFile,
+  PianoVoicing,
   SoundPreset,
   VisualizerSettings,
 } from './types/midi';
+import { PIANO_VOICINGS } from './engine/StudioAcousticDSP';
 import { VisualizerCanvas } from './components/VisualizerCanvas';
-import { ThemeStudioPanel } from './components/ThemeStudioPanel';
 import { SheetMusicPanel } from './components/SheetMusicPanel';
-import { HarmonyManualPanel } from './components/HarmonyManualPanel';
-import { SongLibrarySection } from './components/SongLibrarySection';
+import {
+  FloatingPitchPiano,
+  FloatingPitchPianoHandle,
+  FloatingPitchPianoState,
+} from './components/FloatingPitchPiano';
 import {
   AudioSourceMode,
   FloatingYoutubePlayer,
   FloatingYoutubePlayerHandle,
 } from './components/FloatingYoutubePlayer';
-import { HarmonyChord, progressionToParsedMidi } from './engine/HarmonyEngine';
-import { sequenceToParsedMidi } from './engine/ScaleAndTechniqueEngine';
+import { AppPage, pageToHash, parsePageFromHash } from './pages/router';
+import { LibraryPage } from './pages/LibraryPage';
+import { PracticePage } from './pages/PracticePage';
+import { NotationPage } from './pages/NotationPage';
+import { StudioPage } from './pages/StudioPage';
+import { ProAudioPage } from './pages/ProAudioPage';
 import { detectSongKey } from './engine/KeyDetector';
 import {
   LibrarySong,
@@ -62,6 +76,7 @@ import {
 export function App() {
   const midiEngine = useMemo(() => new MidiEngine(), []);
   const audioEngine = useMemo(() => new AudioEngine(), []);
+  const nativeBridge = useMemo(() => new NativeAudioBridge(), []);
   const metronome = useMemo(() => new MetronomeEngine(), []);
   const initialPersisted = useMemo(() => loadPersistedSettings(), []);
 
@@ -72,10 +87,45 @@ export function App() {
   const [keyboardOctaveShift, setKeyboardOctaveShift] = useState<number>(
     initialPersisted.keyboardOctaveShift
   );
-  const [studioOpen, setStudioOpen] = useState(false);
+  const [activePage, setActivePage] = useState<AppPage>(() =>
+    typeof window !== 'undefined' ? parsePageFromHash(window.location.hash) : 'play'
+  );
+  const activePageRef = useRef<AppPage>(activePage);
+  activePageRef.current = activePage;
+
+  const navigateTo = useCallback((page: AppPage) => {
+    setActivePage(page);
+    if (typeof window !== 'undefined') {
+      const targetHash = pageToHash(page);
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setActivePage(parsePageFromHash(window.location.hash));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [harmonyOpen, setHarmonyOpen] = useState(false);
-  const [openMenu, setOpenMenu] = useState<'midi' | 'songs' | 'sound' | null>(null);
+  const pitchPianoRef = useRef<FloatingPitchPianoHandle | null>(null);
+  const [pitchPianoState, setPitchPianoState] = useState<FloatingPitchPianoState>({
+    open: false,
+    mode: 'closed',
+    supportsDocumentPiP: true,
+  });
+  const [nativeStatus, setNativeStatus] = useState<NativeAudioStatus | null>(null);
+  const nativeActiveRef = useRef(false);
+  nativeActiveRef.current = Boolean(nativeStatus?.running);
+  const nativeHasDirectMidiRef = useRef(false);
+  nativeHasDirectMidiRef.current = Boolean(
+    nativeStatus?.running && nativeStatus.active_midi_ports.length > 0
+  );
+  const isMirroringNativeMidiRef = useRef(false);
 
   // YouTube AI Transcription & Local SQLite Library state
   const [ytUrl, setYtUrl] = useState('');
@@ -106,11 +156,18 @@ export function App() {
   const [outputDevices, setOutputDevices] = useState<MidiDeviceInfo[]>([]);
   const [selectedOutput, setSelectedOutput] = useState<string | 'none'>('none');
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
-  const [sustainActive, setSustainActive] = useState(false);
+  const [audioLatencyMs, setAudioLatencyMs] = useState<number | null>(null);
+  const [trimSavedMs, setTrimSavedMs] = useState<number>(0);
+  const [audioLatencyMode, setAudioLatencyMode] = useState<AudioLatencyMode>('ultra');
 
   // Audio state
   const [audioEnabled, setAudioEnabled] = useState(initialPersisted.audioEnabled);
   const [soundPreset, setSoundPreset] = useState<SoundPreset>(initialPersisted.soundPreset);
+  const [pianoVoicing, setPianoVoicing] = useState<PianoVoicing>(initialPersisted.pianoVoicing);
+  const [acousticSpace, setAcousticSpace] = useState<AcousticSpace>(initialPersisted.acousticSpace);
+  const [sympatheticResonance, setSympatheticResonance] = useState<number>(
+    initialPersisted.sympatheticResonance
+  );
   const [volume, setVolume] = useState(initialPersisted.volume);
   const [reverbMix, setReverbMix] = useState(initialPersisted.reverbMix);
   const [sampleStatus, setSampleStatus] = useState<SampleLoadStatus>('idle');
@@ -158,6 +215,21 @@ export function App() {
     }
   }, [audioEngine, metronome]);
 
+  // Eagerly unlock & warm up Ultra-Low Latency AudioContext + Wave 1 samples on first interaction anywhere
+  useEffect(() => {
+    const onFirstGesture = () => {
+      unlockAudio();
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    window.addEventListener('keydown', onFirstGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
+    };
+  }, [unlockAudio]);
+
   // Connect AudioEngine & Chord HUD to MidiEngine
   useEffect(() => {
     let hudTimer: number | null = null;
@@ -185,32 +257,96 @@ export function App() {
           }
           return nextChord;
         });
-        if (midiEngine.lastEventTime > 0) {
-          const nextLat = Number(midiEngine.lastHardwareLatencyMs.toFixed(2));
-          setLatencyMs((prev) => (prev === nextLat ? prev : nextLat));
+        if (activePageRef.current === 'studio') {
+          if (midiEngine.lastEventTime > 0) {
+            const nextLat = Math.round(midiEngine.lastHardwareLatencyMs);
+            setLatencyMs((prev) => (prev === nextLat ? prev : nextLat));
+          }
+          const audioLat = audioEngine.getAudioLatencyMs();
+          if (audioLat) {
+            setAudioLatencyMs((prev) => (prev === audioLat.totalMs ? prev : audioLat.totalMs));
+            setTrimSavedMs((prev) =>
+              prev === audioLat.avgTrimSavedMs ? prev : audioLat.avgTrimSavedMs
+            );
+          }
         }
       }, 16);
     };
 
-    const unsubOn = midiEngine.onNoteOn((note, velocity, _ts, source) => {
-      if (source !== 'player' || !mutePlayerAudioRef.current) {
-        audioEngine.noteOn(note, velocity);
+    const unsubOn = midiEngine.onNoteOn((note, velocity, _ts, source, audioDelaySec) => {
+      if (nativeActiveRef.current) {
+        if (!isMirroringNativeMidiRef.current) {
+          const skipDupHw = source === 'midi' && nativeHasDirectMidiRef.current;
+          if (!skipDupHw && (source !== 'player' || !mutePlayerAudioRef.current)) {
+            nativeBridge.sendNoteOn(note, velocity, audioDelaySec);
+          }
+        }
+      } else if (source !== 'player' || !mutePlayerAudioRef.current) {
+        audioEngine.noteOn(note, velocity, audioDelaySec);
       }
       refreshChordHud();
     });
 
-    const unsubOff = midiEngine.onNoteOff((note, _ts, source) => {
-      if (source !== 'player' || !mutePlayerAudioRef.current) {
-        audioEngine.noteOff(note);
+    const unsubOff = midiEngine.onNoteOff((note, _ts, source, audioDelaySec) => {
+      if (nativeActiveRef.current) {
+        if (!isMirroringNativeMidiRef.current) {
+          const skipDupHw = source === 'midi' && nativeHasDirectMidiRef.current;
+          if (!skipDupHw && (source !== 'player' || !mutePlayerAudioRef.current)) {
+            nativeBridge.sendNoteOff(note, audioDelaySec);
+          }
+        }
+      } else if (source !== 'player' || !mutePlayerAudioRef.current) {
+        audioEngine.noteOff(note, audioDelaySec);
       }
       refreshChordHud();
     });
 
-    const unsubSustain = midiEngine.onSustain((pressed) => {
-      audioEngine.setSustain(pressed);
-      setSustainActive(pressed);
+    const unsubSustain = midiEngine.onSustain((pressed, _ts, source, audioDelaySec) => {
+      if (nativeActiveRef.current) {
+        if (!isMirroringNativeMidiRef.current) {
+          const skipDupHw = source === 'midi' && nativeHasDirectMidiRef.current;
+          if (!skipDupHw && (source !== 'player' || !mutePlayerAudioRef.current)) {
+            nativeBridge.sendSustain(pressed, audioDelaySec);
+          }
+        }
+      } else if (source !== 'player' || !mutePlayerAudioRef.current) {
+        audioEngine.setSustain(pressed, audioDelaySec);
+      }
       refreshChordHud();
     });
+
+    const unsubNativeStatus = nativeBridge.onStatus((st) => {
+      setNativeStatus(st);
+      if (st.running) {
+        audioEngine.stopAll();
+      }
+    });
+
+    const unsubNativeMidi = nativeBridge.onHardwareMidi((ev) => {
+      const now = performance.now();
+      isMirroringNativeMidiRef.current = true;
+      try {
+        if (ev.kind === 'on' && ev.note !== undefined) {
+          midiEngine.triggerNoteOn(ev.note, ev.velocity ?? 96, now, 'midi');
+        } else if (ev.kind === 'off' && ev.note !== undefined) {
+          midiEngine.triggerNoteOff(ev.note, now, 'midi');
+        } else if (ev.kind === 'sustain') {
+          midiEngine.triggerSustain(Boolean(ev.down), now, 'midi');
+        }
+      } finally {
+        isMirroringNativeMidiRef.current = false;
+      }
+    });
+
+    // Silently re-attach if Native Studio Engine is already running on localhost:5404
+    void nativeBridge
+      .fetchDevices()
+      .then((res) => {
+        if (res.status?.running) {
+          nativeBridge.connectWs();
+        }
+      })
+      .catch(() => {});
 
     const unsubDev = midiEngine.onDeviceChange((list, supported, err) => {
       setDevices(list);
@@ -293,6 +429,9 @@ export function App() {
       unsubOn();
       unsubOff();
       unsubSustain();
+      unsubNativeStatus();
+      unsubNativeMidi();
+      nativeBridge.disconnectWs();
       unsubDev();
       unsubOutDev();
       unsubSamples();
@@ -311,7 +450,7 @@ export function App() {
       metronome.stopFreeMode();
       if (hudTimer !== null) clearTimeout(hudTimer);
     };
-  }, [midiEngine, audioEngine, metronome, midiPlayer]);
+  }, [midiEngine, audioEngine, nativeBridge, metronome, midiPlayer]);
 
   // Sync audio source mode (YouTube-only / Both / Piano-only) & A-B loop jump callback
   useEffect(() => {
@@ -321,6 +460,9 @@ export function App() {
     mutePlayerAudioRef.current = shouldMuteMidiPlayback;
     if (shouldMuteMidiPlayback) {
       audioEngine.stopAll();
+    } else if (midiEngine.sustainPedal) {
+      // If user switches from YT Audio -> Piano/Both mid-bar while pedal is down, engage sustain immediately
+      audioEngine.setSustain(true, 0, true);
     }
     midiPlayer.setExternalClockMode(ytSynced && audioSourceMode !== 'piano');
     midiPlayer.setOnLoopJump((loopStartMs) => {
@@ -335,6 +477,25 @@ export function App() {
     };
   }, [ytPlayerOpen, activeYoutubeVideoId, audioSourceMode, audioEngine, midiPlayer]);
 
+  // Refresh live MIDI & Web Audio latency telemetry when viewing Studio page
+  useEffect(() => {
+    if (activePage !== 'studio') return;
+    unlockAudio();
+    const syncTelemetry = () => {
+      if (midiEngine.lastEventTime > 0) {
+        setLatencyMs(Math.round(midiEngine.lastHardwareLatencyMs));
+      }
+      const audioLat = audioEngine.getAudioLatencyMs();
+      if (audioLat) {
+        setAudioLatencyMs(audioLat.totalMs);
+        setTrimSavedMs(audioLat.avgTrimSavedMs);
+      }
+    };
+    syncTelemetry();
+    const timer = window.setTimeout(syncTelemetry, 180);
+    return () => window.clearTimeout(timer);
+  }, [activePage, audioLatencyMode, midiEngine, audioEngine, unlockAudio]);
+
   const handleLoopRangeChange = useCallback(
     (startMs: number | null, endMs: number | null) => {
       midiPlayer.setLoopRange(startMs, endMs);
@@ -346,18 +507,36 @@ export function App() {
   useEffect(() => {
     audioEngine.setEnabled(audioEnabled);
     audioEngine.setPreset(soundPreset);
+    audioEngine.setVoicing(pianoVoicing);
+    audioEngine.setAcousticSpace(acousticSpace);
+    audioEngine.setSympatheticResonance(sympatheticResonance);
     audioEngine.setVolume(volume);
     audioEngine.setReverbMix(reverbMix);
     metronome.setVolume(metronomeVolume);
     metronome.beatsPerBar = timeSignature[0];
     metronome.beatUnit = timeSignature[1];
-  }, [audioEngine, metronome, audioEnabled, soundPreset, volume, reverbMix, metronomeVolume, timeSignature]);
+  }, [
+    audioEngine,
+    metronome,
+    audioEnabled,
+    soundPreset,
+    pianoVoicing,
+    acousticSpace,
+    sympatheticResonance,
+    volume,
+    reverbMix,
+    metronomeVolume,
+    timeSignature,
+  ]);
 
   useEffect(() => {
     savePersistedSettings({
       visualizer: settings,
       audioEnabled,
       soundPreset,
+      pianoVoicing,
+      acousticSpace,
+      sympatheticResonance,
       volume,
       reverbMix,
       metronomeVolume,
@@ -369,6 +548,9 @@ export function App() {
     settings,
     audioEnabled,
     soundPreset,
+    pianoVoicing,
+    acousticSpace,
+    sympatheticResonance,
     volume,
     reverbMix,
     metronomeVolume,
@@ -377,12 +559,45 @@ export function App() {
     keyboardOctaveShift,
   ]);
 
+  const handlePianoVoicingChange = useCallback(
+    (v: PianoVoicing) => {
+      unlockAudio();
+      setPianoVoicing(v);
+      const prof = PIANO_VOICINGS[v];
+      if (prof) {
+        setAcousticSpace(prof.recommendedSpace);
+        setSympatheticResonance(prof.sympatheticDefault);
+      }
+      if (nativeActiveRef.current) {
+        void nativeBridge.updateParams({
+          voicing: v,
+          acoustic_space: prof?.recommendedSpace,
+        });
+      }
+    },
+    [nativeBridge, unlockAudio]
+  );
+
+  const handleAcousticSpaceChange = useCallback(
+    (s: AcousticSpace) => {
+      unlockAudio();
+      setAcousticSpace(s);
+      if (nativeActiveRef.current) {
+        void nativeBridge.updateParams({ acoustic_space: s });
+      }
+    },
+    [nativeBridge, unlockAudio]
+  );
+
   const handleResetDefaults = useCallback(() => {
     clearPersistedSettings();
     const defaults = createDefaultAppSettings();
     setSettings(defaults.visualizer);
     setAudioEnabled(defaults.audioEnabled);
     setSoundPreset(defaults.soundPreset);
+    setPianoVoicing(defaults.pianoVoicing);
+    setAcousticSpace(defaults.acousticSpace);
+    setSympatheticResonance(defaults.sympatheticResonance);
     setVolume(defaults.volume);
     setReverbMix(defaults.reverbMix);
     setMetronomeVolume(defaults.metronomeVolume);
@@ -416,17 +631,17 @@ export function App() {
     const handleSharedShortcut = (e: KeyboardEvent): boolean => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setOpenMenu((m) => (m === 'songs' ? null : 'songs'));
+        navigateTo(activePageRef.current === 'library' ? 'play' : 'library');
         return true;
       }
       if (e.key === 'Escape') {
-        if (openMenu !== null) {
-          e.preventDefault();
-          setOpenMenu(null);
-          return true;
-        }
         if (settings.zenMode) {
           setSettings((prev) => ({ ...prev, zenMode: false }));
+          return true;
+        }
+        if (activePageRef.current !== 'play') {
+          e.preventDefault();
+          navigateTo('play');
           return true;
         }
       }
@@ -621,7 +836,7 @@ export function App() {
     keyboardPlayEnabled,
     keyboardOctaveShift,
     activeSong,
-    openMenu,
+    navigateTo,
   ]);
 
   const handleUploadMidi = async (file: File) => {
@@ -646,6 +861,7 @@ export function App() {
       midiPlayer.setMode('playalong');
       setSheetOpen(true);
       setFocusPlayheadKey((k) => k + 1);
+      navigateTo('play');
 
       // Silently auto-save uploaded .mid into the local SQLite Library (non-blocking)
       const detected = detectSongKey(parsed);
@@ -675,8 +891,8 @@ export function App() {
     midiPlayer.setPlaybackRate(1);
     midiPlayer.setMode('free');
     audioEngine.stopAll();
-    setOpenMenu(null);
-  }, [audioEngine, midiPlayer]);
+    navigateTo('play');
+  }, [audioEngine, midiPlayer, navigateTo]);
 
   const handleSeek = useCallback(
     (ms: number) => {
@@ -871,7 +1087,6 @@ export function App() {
       metronome.resetSongSync();
     }
   }, [metronome]);
-  const handleCloseStudio = useCallback(() => setStudioOpen(false), []);
   const handleReverbChange = useCallback(
     (mix: number) => {
       setReverbMix(mix);
@@ -879,7 +1094,6 @@ export function App() {
     },
     [audioEngine]
   );
-  const handleCloseHarmony = useCallback(() => setHarmonyOpen(false), []);
 
   const runYoutubeTranscribe = async (
     rawUrl: string,
@@ -946,9 +1160,9 @@ export function App() {
       }
 
       setYtUrl('');
-      setOpenMenu(null);
       setSheetOpen(true);
       setFocusPlayheadKey((k) => k + 1);
+      navigateTo('play');
     } catch (err) {
       setYtError(
         err instanceof Error
@@ -965,9 +1179,18 @@ export function App() {
 
   const humanizeTranscribeStage = (rawStage: string): string => {
     const clean = rawStage.replace(/\s*\(\d+%\)\.{0,3}$/, '').trim();
+    if (/de-?reverb|ลดเสียงก้อง/i.test(clean)) return 'Cleaning room reverb (Mel-Band RoFormer)...';
+    if (/bs-?roformer/i.test(clean)) return 'Isolating clean stereo stem (BS-RoFormer GPU)...';
+    if (/transkun/i.test(clean)) return 'Transcribing 44.1kHz stereo piano (Transkun V2)...';
+    if (/ensemble|ผสานผล/i.test(clean)) return 'Fusing Dual-Model Ensemble (Transkun V2 + CRNN)...';
+    if (/cqt|ฮาร์มอนิก/i.test(clean)) return 'Verifying overtones & filtering ghosts (CQT)...';
+    if (/viterbi|beat this/i.test(clean)) return 'Aligning beats & splitting hands (Viterbi DP)...';
+    if (/fcpe|วิเคราะห์ระดับเสียงร้อง/i.test(clean)) return 'Tracking vocal pitch (FCPE GPU)...';
+    if (/จัดกลุ่มพยางค์|ตัดลูกคอ|เมโลดี้เสียงร้อง/i.test(clean)) return 'Transcribing vocal melody notes...';
+    if (/แยกเฉพาะเสียงร้อง|โหมดแกะเสียงร้อง/i.test(clean)) return 'Isolating vocal stem from mix...';
     if (/demucs|htdemucs/i.test(clean)) return 'Isolating piano stem from audio...';
     if (/ดาวน์โหลด|yt-dlp|download|fetching/i.test(clean)) return 'Fetching audio from YouTube...';
-    if (/transcrib|crnn|แกะโน้ต/i.test(clean)) return 'Transcribing piano notes...';
+    if (/transcrib|crnn|แกะโน้ต|วิเคราะห์โน้ต/i.test(clean)) return 'Transcribing piano notes & sustain pedal...';
     if (/บันทึก|save|library/i.test(clean)) return 'Saving to song library...';
     return clean;
   };
@@ -1027,9 +1250,9 @@ export function App() {
         midiPlayer.play();
       }
 
-      setOpenMenu(null);
       setSheetOpen(true);
       setFocusPlayheadKey((k) => k + 1);
+      navigateTo('play');
     } catch (err) {
       setYtError(err instanceof Error ? err.message : 'Unable to load song from library');
     }
@@ -1110,10 +1333,9 @@ export function App() {
     [midiEngine, unlockAudio]
   );
 
-  const handleLoadProgression = useCallback(
-    (title: string, chords: HarmonyChord[]) => {
+  const handleLoadParsedMidi = useCallback(
+    (parsed: ParsedMidiFile) => {
       unlockAudio();
-      const parsed = progressionToParsedMidi(title, chords, 100);
       setActiveSong(parsed);
       setActiveLibrarySongId(null);
       setActiveYoutubeVideoId(null);
@@ -1124,31 +1346,17 @@ export function App() {
       midiPlayer.setMode('playalong');
       midiPlayer.play();
       setSheetOpen(true);
+      navigateTo('play');
     },
-    [midiPlayer, unlockAudio]
+    [midiPlayer, unlockAudio, navigateTo]
   );
 
-  const handlePlaySequence = useCallback(
-    (title: string, midiNotes: number[], stepMs = 240) => {
-      unlockAudio();
-      const parsed = sequenceToParsedMidi(title, midiNotes, stepMs);
-      setActiveSong(parsed);
-      setActiveLibrarySongId(null);
-      setActiveYoutubeVideoId(null);
-      setActiveYoutubeOffsetMs(0);
-      setYtPlayerOpen(false);
-      setAudioSourceMode('piano');
-      midiPlayer.loadSong(parsed);
-      midiPlayer.setMode('playalong');
-      midiPlayer.play();
-      setSheetOpen(true);
-    },
-    [midiPlayer, unlockAudio]
-  );
+  const isStage = activePage === 'play';
 
   return (
+    <MotionConfig reducedMotion="user">
     <div
-      className="relative h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100"
+      className="relative h-screen w-screen overflow-hidden bg-[#09090B] text-zinc-100"
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
       onPointerDown={unlockAudio}
@@ -1164,139 +1372,202 @@ export function App() {
         keyboardOctaveShift={keyboardOctaveShift}
       />
 
-      {/* Whisper-Quiet Architectural Top Bar (Obsidian & Ivory Atelier) */}
+      {/* Rock-Solid Architectural Header — Strict 3-Column Grid (0px Center Nav Shift Across Pages) */}
       {!settings.zenMode && (
-        <header className="fixed inset-x-0 top-0 z-30 border-b border-white/[0.07] bg-[#0B0B0D]/95 backdrop-blur-2xl">
-          <div className="flex h-[54px] items-center justify-between gap-4 px-5">
-            {/* Left: Sculpted Brand Wordmark + Clean MIDI Trigger (Zero Dots) */}
-            <div className="flex min-w-0 flex-1 items-center gap-3.5">
-              <span className="flex shrink-0 items-center gap-2.5 text-[16px] font-semibold tracking-[-0.025em] text-[#F4F1EA]">
+        <header
+          className={`fixed inset-x-0 top-0 z-30 border-b backdrop-blur-2xl ${
+            isStage
+              ? 'border-white/[0.08] bg-[#0B0B0D]/92 text-[#F4F3EF]'
+              : 'border-black/[0.07] bg-[#F9F8F6]/94 text-[#161614]'
+          }`}
+        >
+          <div className="grid h-[56px] grid-cols-[1fr_auto_1fr] items-center gap-4 px-5">
+            {/* Left Column (1fr): Brand Wordmark + Optional Compact Active Song Pill */}
+            <div className="flex min-w-0 items-center justify-start gap-3">
+              <button
+                type="button"
+                onClick={() => navigateTo('play')}
+                className={`flex shrink-0 items-center gap-2.5 rounded-lg py-1 pr-1 text-[15.5px] font-semibold tracking-[-0.025em] transition hover:opacity-80 ${
+                  isStage ? 'text-[#F4F3EF]' : 'text-[#161614]'
+                }`}
+                title="PiaMid Stage (Play)"
+              >
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
                   viewBox="0 0 32 32"
                   fill="currentColor"
                   aria-hidden="true"
-                  className="h-5 w-5 text-[#F4F1EA]"
+                  className="h-[19px] w-[19px]"
                 >
                   <path d="M10.5 4 H9.4 V15.2 C9.4 16.0 10.0 16.6 10.8 16.6 H11.0 V28 H10.5 C6.9 28 4 25.1 4 21.5 V10.5 C4 6.9 6.9 4 10.5 4 Z" />
                   <path d="M13.9 4 H18.1 V15.2 C18.1 16.0 18.7 16.6 19.5 16.6 H19.6 V28 H12.4 V16.6 H12.5 C13.3 16.6 13.9 16.0 13.9 15.2 Z" />
                   <path d="M21.5 4 C25.1 4 28 6.9 28 10.5 V21.5 C28 25.1 25.1 28 21.5 28 H21.0 V16.6 H21.2 C22.0 16.6 22.6 16.0 22.6 15.2 V4 Z" />
                 </svg>
                 <span>PiaMid</span>
-              </span>
-
-              <div className="h-4 w-px bg-white/[0.10]" />
-
-              <button
-                onClick={() => setOpenMenu((m) => (m === 'midi' ? null : 'midi'))}
-                className={`flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition ${
-                  openMenu === 'midi'
-                    ? 'bg-white/[0.11] text-[#F4F1EA]'
-                    : devices.length > 0 || selectedOutput !== 'none'
-                      ? 'bg-emerald-500/[0.12] text-emerald-300 ring-1 ring-inset ring-emerald-400/25 hover:bg-emerald-500/[0.18]'
-                      : 'text-[#A8A59E] hover:bg-white/[0.06] hover:text-[#F4F1EA]'
-                }`}
-                title="MIDI Input & Output Devices"
-              >
-                <span className="font-mono text-[12.5px] font-medium tracking-[0.04em]">
-                  {selectedOutput !== 'none'
-                    ? devices.length > 0
-                      ? `MIDI (${devices.length}) · OUT`
-                      : 'MIDI · OUT'
-                    : devices.length > 0
-                      ? `MIDI (${devices.length})`
-                      : 'MIDI'}
-                </span>
-                <ChevronDown
-                  className={`h-3.5 w-3.5 opacity-60 transition-transform duration-200 ${
-                    openMenu === 'midi' ? 'rotate-180 opacity-100' : ''
-                  }`}
-                />
               </button>
-            </div>
 
-            {/* Center: Single Iconic Command-Palette Trigger (Song / YouTube Library) */}
-            <button
-              type="button"
-              onClick={() => setOpenMenu((m) => (m === 'songs' ? null : 'songs'))}
-              className={`group flex h-9 w-[380px] max-w-[38vw] items-center justify-between gap-2.5 rounded-lg border px-3.5 text-left transition ${
-                openMenu === 'songs'
-                  ? 'border-[#D8A35D]/50 bg-[#18181D] text-[#F4F1EA]'
-                  : 'border-white/[0.09] bg-[#141418] text-[#DEDAD2] hover:border-white/[0.18] hover:bg-[#19191F] hover:text-[#F4F1EA]'
-              }`}
-              title="Open Song Library or paste a YouTube link (Ctrl+K)"
-            >
-              <div className="flex min-w-0 items-center gap-2.5">
-                {ytLoading ? (
-                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#D8A35D]" />
-                ) : (
-                  <Music
-                    className={`h-4 w-4 shrink-0 transition ${
-                      activeSong ? 'text-[#D8A35D]' : 'text-[#8A8883] group-hover:text-[#C8C5BE]'
+              {activeSong && (
+                <>
+                  <div
+                    className={`hidden h-4 w-px shrink-0 xl:block ${
+                      isStage ? 'bg-white/[0.12]' : 'bg-black/[0.10]'
                     }`}
                   />
-                )}
-                <span className="truncate text-[13.5px] font-medium">
-                  {ytLoading && ytProgress
-                    ? `${humanizeTranscribeStage(ytProgress.stage)} ${ytProgress.progress}%`
-                    : activeSong
-                      ? activeSong.name.replace(/\.mid$/i, '')
-                      : 'Select a song or paste YouTube URL...'}
-                </span>
-              </div>
-              <ChevronDown
-                className={`h-4 w-4 shrink-0 text-[#8A8883] transition-transform duration-200 group-hover:text-[#F4F1EA] ${
-                  openMenu === 'songs' ? 'rotate-180 text-[#F4F1EA]' : ''
-                }`}
-              />
-            </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo(activePage === 'play' ? 'library' : 'play')}
+                    className={`hidden max-w-[210px] items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-medium transition xl:flex ${
+                      isStage
+                        ? 'bg-white/[0.06] text-[#DFDDD7] ring-1 ring-inset ring-white/[0.09] hover:bg-white/[0.11] hover:text-white'
+                        : 'bg-white text-[#3F3E3A] shadow-[0_1px_2px_rgba(22,22,20,0.06)] ring-1 ring-inset ring-black/[0.08] hover:text-[#161614]'
+                    }`}
+                    title={
+                      activePage === 'play'
+                        ? 'Open Song Library (Ctrl+K)'
+                        : 'Return to Play Stage'
+                    }
+                  >
+                    <MusicNote
+                      size={13}
+                      weight="fill"
+                      className={isStage ? 'shrink-0 text-[#D8A35D]' : 'shrink-0 text-[#9A5B13]'}
+                    />
+                    <span className="truncate">{activeSong.name.replace(/\.mid$/i, '')}</span>
+                  </button>
+                </>
+              )}
+            </div>
 
-            {/* Right: Crisp Typographic Workspace Controls (Zero Floating Dots) + Audio + Zen */}
-            <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
-              <nav className="hidden items-center gap-1 md:flex">
-                <button
-                  onClick={() => {
-                    setOpenMenu(null);
-                    setHarmonyOpen((v) => !v);
-                  }}
-                  className={`rounded-lg px-3 py-1.5 text-[13.5px] font-medium transition ${
-                    harmonyOpen
-                      ? 'bg-white/[0.12] text-[#FAF8F4] ring-1 ring-inset ring-white/[0.10]'
-                      : 'text-[#A8A59E] hover:bg-white/[0.05] hover:text-[#F4F1EA]'
+            {/* Center Column (auto — Mathematically Locked Center Across All 5 Pages) */}
+            <nav
+              aria-label="Primary pages"
+              data-testid="primary-nav"
+              className={`relative flex items-center gap-0.5 rounded-full p-1 transition-colors duration-200 ${
+                isStage
+                  ? 'bg-white/[0.05] ring-1 ring-inset ring-white/[0.08]'
+                  : 'bg-[#ECEAE4] ring-1 ring-inset ring-black/[0.06]'
+              }`}
+            >
+              {(
+                [
+                  { id: 'play', label: 'Play', icon: PlayIcon },
+                  { id: 'library', label: 'Library', icon: Books },
+                  { id: 'practice', label: 'Practice', icon: PianoKeys },
+                  { id: 'notation', label: 'Notation', icon: BookOpenText },
+                  { id: 'studio', label: 'Studio', icon: Faders },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => {
+                const isActive = activePage === id;
+                const showAiSpinner = id === 'library' && ytLoading;
+                const showPlayingDot = id === 'play' && !isActive && playerState.isPlaying;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => navigateTo(id)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`relative flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium tracking-[-0.01em] transition-colors duration-150 ${
+                      isActive
+                        ? 'text-[#161614]'
+                        : isStage
+                          ? 'text-[#A6A49E] hover:text-[#F4F3EF]'
+                          : 'text-[#5A5853] hover:text-[#161614]'
+                    }`}
+                  >
+                    {isActive && (
+                      <motion.span
+                        layoutId="piamid-primary-nav-pill"
+                        transition={{ type: 'spring', stiffness: 520, damping: 38, mass: 0.78 }}
+                        className={
+                          isStage
+                            ? 'absolute inset-0 rounded-full bg-[#F4F3EF] shadow-[0_1px_4px_rgba(0,0,0,0.45)]'
+                            : 'absolute inset-0 rounded-full bg-white shadow-[0_1px_3px_rgba(22,22,20,0.09),0_0_0_1px_rgba(22,22,20,0.05)]'
+                        }
+                      />
+                    )}
+                    <span className="relative z-10 flex items-center gap-1.5">
+                      {showAiSpinner ? (
+                        <CircleNotch
+                          size={15}
+                          weight="bold"
+                          className={`animate-spin ${isActive ? 'text-[#9A5B13]' : isStage ? 'text-[#D8A35D]' : 'text-[#9A5B13]'}`}
+                        />
+                      ) : (
+                        <Icon size={15} weight={isActive ? 'fill' : 'regular'} />
+                      )}
+                      <span>{label}</span>
+                    </span>
+                    {showPlayingDot && (
+                      <span
+                        className="absolute right-1.5 top-1.5 z-10 h-1.5 w-1.5 rounded-full bg-[#9A5B13]"
+                        aria-label="Playing"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Right Column (1fr): Lightweight Adaptive Performance Utilities */}
+            <div className="flex min-w-0 items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => void pitchPianoRef.current?.toggle()}
+                aria-pressed={pitchPianoState.open}
+                title={
+                  pitchPianoState.open
+                    ? 'Pocket Keys is open (Click to close)'
+                    : 'Pocket Keys — 2-Octave Floating Pitch Piano'
+                }
+                className={`group flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium tracking-[-0.01em] transition ${
+                  pitchPianoState.open
+                    ? isStage
+                      ? 'bg-white/[0.10] text-[#F4F3EF] ring-1 ring-inset ring-white/[0.14] hover:bg-white/[0.15]'
+                      : 'bg-white text-[#161614] shadow-[0_1px_2px_rgba(22,22,20,0.06)] ring-1 ring-inset ring-black/[0.09] hover:bg-[#FAF9F6]'
+                    : isStage
+                      ? 'text-[#A09E98] hover:bg-white/[0.06] hover:text-[#F4F3EF]'
+                      : 'text-[#5A5853] hover:bg-black/[0.05] hover:text-[#161614]'
+                }`}
+              >
+                <svg
+                  viewBox="0 0 18 18"
+                  fill="none"
+                  className={`h-[14px] w-[14px] shrink-0 transition-colors ${
+                    pitchPianoState.open
+                      ? isStage
+                        ? 'text-[#D8A35D]'
+                        : 'text-[#9A5B13]'
+                      : ''
                   }`}
+                  aria-hidden="true"
                 >
-                  Harmony
-                </button>
+                  {/* Sleek mini piano frame */}
+                  <rect
+                    x="1.75"
+                    y="3.5"
+                    width="14.5"
+                    height="11"
+                    rx="2.5"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                  />
+                  {/* Key dividers */}
+                  <path
+                    d="M6.5 3.8v10.4M11.5 3.8v10.4"
+                    stroke="currentColor"
+                    strokeWidth="1.15"
+                    strokeOpacity="0.45"
+                  />
+                  {/* Raised black keys */}
+                  <rect x="5.1" y="3.5" width="2.8" height="6" rx="0.8" fill="currentColor" />
+                  <rect x="10.1" y="3.5" width="2.8" height="6" rx="0.8" fill="currentColor" />
+                </svg>
+                <span className="hidden sm:inline">Pocket Keys</span>
+              </button>
+
+              {isStage && (
                 <button
-                  onClick={() => {
-                    setOpenMenu(null);
-                    setStudioOpen((v) => !v);
-                  }}
-                  className={`rounded-lg px-3 py-1.5 text-[13.5px] font-medium transition ${
-                    studioOpen
-                      ? 'bg-white/[0.12] text-[#FAF8F4] ring-1 ring-inset ring-white/[0.10]'
-                      : 'text-[#A8A59E] hover:bg-white/[0.05] hover:text-[#F4F1EA]'
-                  }`}
-                >
-                  Studio
-                </button>
-                <button
-                  onClick={() => setKeyboardPlayEnabled((v) => !v)}
-                  aria-pressed={keyboardPlayEnabled}
-                  title={
-                    keyboardPlayEnabled
-                      ? `Computer Keyboard: ON (Z–M, Q–P, Space = Sustain, [ / ] = Octave ${keyboardOctaveShift >= 0 ? `+${keyboardOctaveShift}` : keyboardOctaveShift})`
-                      : 'Toggle computer keyboard piano input'
-                  }
-                  className={`rounded-lg px-3 py-1.5 text-[13.5px] font-medium transition ${
-                    keyboardPlayEnabled
-                      ? 'bg-white/[0.12] text-[#FAF8F4] ring-1 ring-inset ring-white/[0.10]'
-                      : 'text-[#A8A59E] hover:bg-white/[0.05] hover:text-[#F4F1EA]'
-                  }`}
-                >
-                  Keyboard
-                </button>
-                <button
+                  type="button"
                   onClick={() =>
                     setSettings((prev) => ({
                       ...prev,
@@ -1305,85 +1576,88 @@ export function App() {
                   }
                   aria-pressed={settings.showChordHud !== false}
                   title="Toggle live chord display"
-                  className={`rounded-lg px-3 py-1.5 text-[13.5px] font-medium transition ${
+                  className={`hidden shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-[12.5px] font-medium transition min-[1360px]:flex ${
                     settings.showChordHud !== false
-                      ? 'bg-white/[0.12] text-[#FAF8F4] ring-1 ring-inset ring-white/[0.10]'
-                      : 'text-[#A8A59E] hover:bg-white/[0.05] hover:text-[#F4F1EA]'
+                      ? 'bg-white/[0.12] text-[#FAF8F4] ring-1 ring-inset ring-white/[0.12]'
+                      : 'text-[#9E9C96] hover:bg-white/[0.06] hover:text-[#F4F3EF]'
                   }`}
                 >
                   Chords
                 </button>
-              </nav>
-
-              <div className="mx-1.5 hidden h-4 w-px bg-white/[0.10] md:block" />
-
-              {sustainActive && (
-                <span className="mr-1 rounded border border-[#D8A35D]/40 bg-[#D8A35D]/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#E4B676]">
-                  PED
-                </span>
               )}
 
               <button
+                type="button"
+                onClick={() => navigateTo('audio')}
+                aria-current={activePage === 'audio' ? 'page' : undefined}
+                className={`hidden shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium transition md:flex ${
+                  activePage === 'audio'
+                    ? 'bg-[#161614] text-white shadow-[0_1px_3px_rgba(22,22,20,0.22)]'
+                    : nativeStatus?.running
+                      ? isStage
+                        ? 'bg-white/[0.10] text-[#F4F3EF] ring-1 ring-inset ring-white/[0.14] hover:bg-white/[0.16]'
+                        : 'bg-white text-[#161614] shadow-[0_1px_2px_rgba(22,22,20,0.06)] ring-1 ring-inset ring-black/[0.08] hover:bg-[#FAF9F6]'
+                      : isStage
+                        ? 'text-[#A09E98] hover:bg-white/[0.06] hover:text-[#F4F3EF]'
+                        : 'text-[#5A5853] hover:bg-black/[0.05] hover:text-[#161614]'
+                }`}
+                title="Pro Audio Low-Latency Engine (< 5ms) & SonoBus / Jamulus Jam Routing"
+              >
+                {nativeStatus?.running ? (
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      nativeStatus.jam_active ? 'bg-sky-400' : 'bg-emerald-500'
+                    }`}
+                  />
+                ) : (
+                  <Broadcast size={14} weight={activePage === 'audio' ? 'fill' : 'regular'} />
+                )}
+                <span className="font-mono">
+                  {nativeStatus?.running
+                    ? nativeStatus.jam_active
+                      ? `JAM ${nativeStatus.monitor_latency_ms.toFixed(1)}ms`
+                      : `PRO ${nativeStatus.monitor_latency_ms.toFixed(1)}ms`
+                    : 'Pro Audio'}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={toggleAudio}
-                className={`rounded-lg p-2 transition ${
-                  audioEnabled
-                    ? 'text-[#DEDAD2] hover:bg-white/[0.07] hover:text-[#FAF8F4]'
-                    : 'text-[#6A6863] hover:bg-white/[0.07] hover:text-[#A8A59E]'
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
+                  isStage
+                    ? audioEnabled
+                      ? 'text-[#DFDDD7] hover:bg-white/[0.08] hover:text-white'
+                      : 'text-[#6A6863] hover:bg-white/[0.08] hover:text-[#B0AEA8]'
+                    : audioEnabled
+                      ? 'text-[#3F3E3A] hover:bg-black/[0.05] hover:text-[#161614]'
+                      : 'text-[#9A9891] hover:bg-black/[0.05] hover:text-[#4A4945]'
                 }`}
                 title={audioEnabled ? 'Mute piano audio' : 'Unmute piano audio'}
+                aria-label={audioEnabled ? 'Mute piano audio' : 'Unmute piano audio'}
               >
                 {audioEnabled ? (
-                  <Volume2 className="h-4 w-4" />
+                  <SpeakerHigh size={16} weight="regular" />
                 ) : (
-                  <VolumeX className="h-4 w-4" />
+                  <SpeakerSlash size={16} weight="regular" />
                 )}
               </button>
 
-              <button
-                onClick={() => setOpenMenu((m) => (m === 'sound' ? null : 'sound'))}
-                className={`hidden items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13.5px] font-medium transition sm:flex ${
-                  openMenu === 'sound'
-                    ? 'bg-white/[0.11] text-[#F4F1EA]'
-                    : 'text-[#B8B5AE] hover:bg-white/[0.06] hover:text-[#F4F1EA]'
-                }`}
-              >
-                <span className="max-w-[165px] truncate">
-                  {soundPreset === 'grand'
-                    ? sampleStatus === 'loading'
-                      ? 'Loading Yamaha...'
-                      : 'Yamaha C5 Grand'
-                    : soundPreset === 'steinway'
-                      ? sampleStatus === 'loading'
-                        ? 'Loading Steinway...'
-                        : 'Steinway Grand'
-                      : soundPreset === 'sf2'
-                        ? sf2Info?.name || 'SoundFont (.sf2)'
-                        : soundPreset === 'epiano'
-                          ? 'E-Piano'
-                          : soundPreset === 'synth'
-                            ? 'Synth'
-                            : 'Warm Pad'}
-                </span>
-                <ChevronDown
-                  className={`h-3.5 w-3.5 opacity-60 transition-transform duration-200 ${
-                    openMenu === 'sound' ? 'rotate-180 opacity-100' : ''
-                  }`}
-                />
-              </button>
-
-              <button
-                onClick={() => {
-                  setOpenMenu(null);
-                  setSettings((prev) => ({ ...prev, zenMode: true }));
-                }}
-                className="rounded-lg p-2 text-[#9A9892] transition hover:bg-white/[0.07] hover:text-[#F4F1EA]"
-                title="Zen Mode (Hide UI · Press Esc to restore)"
-              >
-                <EyeOff className="h-4 w-4" />
-              </button>
+              {isStage && (
+                <button
+                  type="button"
+                  onClick={() => setSettings((prev) => ({ ...prev, zenMode: true }))}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#9E9C96] transition hover:bg-white/[0.08] hover:text-[#F4F3EF]"
+                  title="Zen Mode (Hide UI · Press Esc to restore)"
+                  aria-label="Zen Mode"
+                >
+                  <EyeSlash size={16} weight="regular" />
+                </button>
+              )}
             </div>
           </div>
 
+          {/* Hidden File Inputs for .mid and .sf2 Import (available from Library, Studio, or Drag & Drop) */}
           <input
             ref={fileInputRef}
             type="file"
@@ -1406,430 +1680,34 @@ export function App() {
               e.target.value = '';
             }}
           />
-
-          {/* Subtle Click-Away Backdrop for Popovers & Command Studio */}
-          {openMenu !== null && (
-            <div
-              onClick={() => setOpenMenu(null)}
-              className={`fixed inset-0 top-[54px] z-30 animate-fade-in ${
-                openMenu === 'songs' ? 'bg-black/55 backdrop-blur-[3px]' : 'bg-transparent'
-              }`}
-            />
-          )}
-
-          {/* Hardware MIDI Popover (Left) */}
-          {openMenu === 'midi' && (
-            <div className="animate-slide-down fixed left-4 top-[62px] z-40 w-72 rounded-xl border border-white/[0.10] bg-[#121216]/96 p-4 shadow-[0_24px_64px_rgba(0,0,0,0.82)] backdrop-blur-2xl">
-              <div className="mb-3 flex items-center justify-between">
-                <span className="font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-[#9A9892]">
-                  MIDI Input
-                </span>
-                <span className="font-mono text-[12px] text-[#B8B5AE]">
-                  {latencyMs !== null ? `${latencyMs} ms` : '0 ms'}
-                </span>
-              </div>
-              {midiSupported ? (
-                <>
-                  <div className="space-y-1">
-                    <button
-                      onClick={() => {
-                        setSelectedDevice('all');
-                        midiEngine.setSelectedDevice('all');
-                        setOpenMenu(null);
-                      }}
-                      className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13.5px] font-medium transition ${
-                        selectedDevice === 'all'
-                          ? 'bg-white/[0.10] text-[#F4F1EA]'
-                          : 'text-[#B0ADA6] hover:bg-white/[0.05] hover:text-[#F4F1EA]'
-                      }`}
-                    >
-                      <span>{devices.length > 0 ? 'All Devices' : 'Waiting for MIDI device'}</span>
-                      {selectedDevice === 'all' && <Check className="h-4 w-4 text-[#D8A35D]" />}
-                    </button>
-                    {devices.map((d) => (
-                      <button
-                        key={d.id}
-                        onClick={() => {
-                          setSelectedDevice(d.id);
-                          midiEngine.setSelectedDevice(d.id);
-                          setOpenMenu(null);
-                        }}
-                        className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13.5px] font-medium transition ${
-                          selectedDevice === d.id
-                            ? 'bg-white/[0.10] text-[#F4F1EA]'
-                            : 'text-[#B0ADA6] hover:bg-white/[0.05] hover:text-[#F4F1EA]'
-                        }`}
-                      >
-                        <span className="truncate">{d.name}</span>
-                        {selectedDevice === d.id && (
-                          <Check className="h-4 w-4 shrink-0 text-[#D8A35D]" />
-                        )}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Hardware / Virtual MIDI Output (Drive Keyscape, Pianoteq, Garritan CFX via loopMIDI or Digital Piano) */}
-                  <div className="mt-3.5 border-t border-white/[0.07] pt-3">
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-[#9A9892]">
-                        MIDI Output (VST / Piano)
-                      </span>
-                      {selectedOutput !== 'none' && (
-                        <span className="font-mono text-[11px] text-emerald-400">Active</span>
-                      )}
-                    </div>
-                    <div className="max-h-36 space-y-1 overflow-y-auto">
-                      <button
-                        onClick={() => {
-                          setSelectedOutput('none');
-                          midiEngine.setSelectedOutput('none');
-                        }}
-                        className={`flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
-                          selectedOutput === 'none'
-                            ? 'bg-white/[0.10] text-[#F4F1EA]'
-                            : 'text-[#B0ADA6] hover:bg-white/[0.05] hover:text-[#F4F1EA]'
-                        }`}
-                      >
-                        <span>Disabled (Built-in Audio)</span>
-                        {selectedOutput === 'none' && <Check className="h-3.5 w-3.5 text-[#D8A35D]" />}
-                      </button>
-                      {outputDevices.map((out) => (
-                        <button
-                          key={out.id}
-                          onClick={() => {
-                            setSelectedOutput(out.id);
-                            midiEngine.setSelectedOutput(out.id);
-                          }}
-                          className={`flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
-                            selectedOutput === out.id
-                              ? 'bg-emerald-500/[0.14] text-emerald-200 ring-1 ring-inset ring-emerald-400/25'
-                              : 'text-[#B0ADA6] hover:bg-white/[0.05] hover:text-[#F4F1EA]'
-                          }`}
-                        >
-                          <span className="truncate">{out.name}</span>
-                          {selectedOutput === out.id && (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                    {outputDevices.length === 0 && (
-                      <p className="mt-1.5 px-1 text-[11.5px] leading-relaxed text-[#7A7873]">
-                        Connect a digital piano or virtual MIDI port (e.g. loopMIDI) to drive external VSTs like Garritan CFX, Keyscape, or Pianoteq.
-                      </p>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <p className="text-[13px] text-rose-400" title={midiError}>
-                  Web MIDI is not supported in this browser
-                </p>
-              )}
-              <div className="mt-3 border-t border-white/[0.07] pt-2.5">
-                <button
-                  onClick={() => {
-                    midiEngine.panic();
-                    audioEngine.stopAll();
-                    setOpenMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-[13px] text-[#A8A59E] transition hover:bg-white/[0.05] hover:text-[#F4F1EA]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Panic — Release Stuck Notes</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Calm, Zero-Clutter Song & YouTube Card (Single Smart Input + Progressive Disclosure) */}
-          {openMenu === 'songs' && (
-            <div className="animate-modal-reveal fixed left-1/2 top-[76px] z-40 w-[580px] max-w-[94vw] -translate-x-1/2 overflow-hidden rounded-2xl border border-white/[0.11] bg-[#111115]/98 shadow-[0_32px_96px_rgba(0,0,0,0.88)] backdrop-blur-2xl">
-              {/* Zone 1: One Unified Smart Input (Search Songs OR Paste YouTube Link) */}
-              <form onSubmit={(e) => void handleTranscribeYoutube(e)}>
-                <div className="flex items-center gap-3 border-b border-white/[0.07] px-5 py-4">
-                  {isYoutubeUrl || ytLoading ? (
-                    <Youtube className="h-5 w-5 shrink-0 text-[#E5484D]" />
-                  ) : (
-                    <Search className="h-[18px] w-[18px] shrink-0 text-[#7A7873]" />
-                  )}
-                  <input
-                    type="text"
-                    autoFocus
-                    value={ytUrl}
-                    onChange={(e) => {
-                      setYtUrl(e.target.value);
-                      if (ytError) setYtError(null);
-                    }}
-                    placeholder="Search songs or paste YouTube URL..."
-                    disabled={ytLoading}
-                    className="min-w-0 flex-1 bg-transparent text-[15px] text-[#F4F1EA] placeholder:text-[#72706B] outline-none"
-                  />
-
-                  {(isYoutubeUrl || ytLoading) && (
-                    <button
-                      type="submit"
-                      disabled={ytLoading || !isYoutubeUrl}
-                      className="flex shrink-0 items-center gap-1.5 rounded-lg bg-[#EFECE6] px-4 py-1.5 text-[13.5px] font-semibold text-[#0B0B0D] transition hover:bg-white disabled:opacity-45"
-                    >
-                      {ytLoading ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <ArrowRight className="h-4 w-4" />
-                      )}
-                      <span>{ytLoading ? 'Transcribing...' : 'Transcribe'}</span>
-                    </button>
-                  )}
-
-                  {!ytLoading && ytUrl.trim() ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setYtUrl('');
-                        setYtError(null);
-                      }}
-                      className="rounded-lg p-1.5 text-[#8A8883] transition hover:bg-white/[0.07] hover:text-[#F4F1EA]"
-                      title="Clear"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setOpenMenu(null)}
-                      className="rounded-lg p-1.5 text-[#7A7873] transition hover:bg-white/[0.07] hover:text-[#F4F1EA]"
-                      title="Close (Esc)"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-
-                {/* Progressive Disclosure: AI Mode Options appear ONLY when a YouTube URL is pasted */}
-                {isYoutubeUrl && !ytLoading && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-white/[0.02] px-5 py-2.5">
-                    <span className="text-[13px] text-[#8A8883]">Audio Source</span>
-                    <div className="flex items-center gap-1">
-                      {(
-                        [
-                          ['piano_vocal', 'Piano + Vocal', 'Remove vocals and keep full 88-key piano'],
-                          ['piano_band', 'Full Band', 'Isolate piano stem from full band mix'],
-                          ['solo_piano', 'Solo Piano', 'Transcribe directly from solo piano audio'],
-                        ] as const
-                      ).map(([id, label, tip]) => (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => setYtMode(id)}
-                          title={tip}
-                          className={`rounded-lg px-3 py-1 text-[13px] font-medium transition ${
-                            ytMode === id
-                              ? 'bg-white/[0.12] text-[#F4F1EA] ring-1 ring-inset ring-white/[0.10]'
-                              : 'text-[#9A9892] hover:bg-white/[0.05] hover:text-[#F4F1EA]'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Live AI Transcription Progress Rail */}
-                {ytLoading && ytProgress && (
-                  <div className="border-b border-white/[0.07] bg-[#141419] px-5 py-3.5">
-                    <div className="mb-2 flex items-center justify-between gap-3 text-[13.5px]">
-                      <span className="truncate text-[#E5E2DA]">
-                        {humanizeTranscribeStage(ytProgress.stage)}
-                      </span>
-                      <span className="shrink-0 font-mono text-[13px] font-medium text-[#E4B676]">
-                        {ytProgress.progress}%
-                      </span>
-                    </div>
-                    <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.09]">
-                      <div
-                        className="h-full rounded-full bg-[#D8A35D] transition-all duration-300"
-                        style={{ width: `${ytProgress.progress}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {ytError && (
-                  <div className="border-b border-rose-500/20 bg-rose-500/[0.06] px-5 py-2.5 text-[13px] text-rose-300">
-                    {ytError}
-                  </div>
-                )}
-              </form>
-
-              {/* Zone 2 & 3: Flush-Left Song List + Quiet Single-Line Footer */}
-              <SongLibrarySection
-                activeSongId={activeLibrarySongId}
-                hasActiveSong={Boolean(activeSong)}
-                searchQuery={isYoutubeUrl ? '' : ytUrl}
-                refreshKey={libraryRefreshKey}
-                disabled={ytLoading}
-                onSelectLibrarySong={handleSelectLibrarySong}
-                onRetranscribeYoutube={(url, mode) => {
-                  setYtUrl(url);
-                  setYtMode(mode);
-                  void runYoutubeTranscribe(url, mode, true);
-                }}
-                onUploadMidiClick={() => {
-                  setOpenMenu(null);
-                  fileInputRef.current?.click();
-                }}
-                onSwitchFreePlay={handleSwitchFreePlay}
-              />
-            </div>
-          )}
-
-          {/* Audio Engine Popover (Right) */}
-          {openMenu === 'sound' && (
-            <div className="animate-slide-down fixed right-4 top-[62px] z-40 w-[296px] rounded-xl border border-white/[0.10] bg-[#121216]/96 p-4 shadow-[0_24px_64px_rgba(0,0,0,0.82)] backdrop-blur-2xl">
-              <div className="mb-2.5 font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-[#9A9892]">
-                Concert Sound Engine
-              </div>
-              <div className="mb-3 space-y-1">
-                {(
-                  [
-                    { id: 'grand', label: 'Yamaha C5 Concert Grand', sub: '5-Layer Multi-Velocity + Pedal' },
-                    { id: 'steinway', label: 'Steinway Concert Grand', sub: '4-Layer 48kHz Multi-Velocity' },
-                    { id: 'epiano', label: 'Electric Piano', sub: '' },
-                    { id: 'synth', label: 'Synth Lead', sub: '' },
-                    { id: 'pad', label: 'Warm Pad', sub: '' },
-                  ] as const
-                ).map((p) => (
-                  <button
-                    key={p.id}
-                    onClick={() => {
-                      unlockAudio();
-                      handlePresetChange(p.id);
-                      setOpenMenu(null);
-                    }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition ${
-                      soundPreset === p.id
-                        ? 'bg-white/[0.10] text-[#F4F1EA]'
-                        : 'text-[#B0ADA6] hover:bg-white/[0.05] hover:text-[#F4F1EA]'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate text-[13.5px] font-medium">{p.label}</div>
-                      {p.sub && (
-                        <div className="truncate text-[11.5px] text-[#8A8883]">{p.sub}</div>
-                      )}
-                    </div>
-                    {soundPreset === p.id && <Check className="h-4 w-4 shrink-0 text-[#D8A35D]" />}
-                  </button>
-                ))}
-              </div>
-
-              {/* Studio Custom SoundFont (.sf2) Section (e.g. Yamaha CFX Studio Grand .sf2) */}
-              <div className="mb-3 border-t border-white/[0.07] pt-3">
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-[#9A9892]">
-                    Custom SoundFont (.sf2)
-                  </span>
-                  {sf2Loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#D8A35D]" />}
-                </div>
-
-                {sf2Info && (
-                  <div className="mb-2 space-y-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        unlockAudio();
-                        handlePresetChange('sf2');
-                        setOpenMenu(null);
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition ${
-                        soundPreset === 'sf2'
-                          ? 'bg-[#D8A35D]/18 text-[#FAF8F4] ring-1 ring-inset ring-[#D8A35D]/40'
-                          : 'bg-white/[0.04] text-[#D2CFC8] hover:bg-white/[0.08]'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate text-[13px] font-medium">{sf2Info.name}</div>
-                        <div className="truncate text-[11px] text-[#9A9892]">
-                          {sf2Info.presets.length} {sf2Info.presets.length === 1 ? 'preset' : 'presets'} loaded
-                        </div>
-                      </div>
-                      {soundPreset === 'sf2' && <Check className="h-4 w-4 shrink-0 text-[#D8A35D]" />}
-                    </button>
-
-                    {sf2Info.presets.length > 1 && (
-                      <select
-                        value={sf2Info.activePresetIndex}
-                        onChange={(e) => {
-                          audioEngine.setSoundFontPreset(Number(e.target.value));
-                          handlePresetChange('sf2');
-                        }}
-                        className="w-full rounded-lg border border-white/[0.10] bg-[#16161B] px-2.5 py-1.5 text-[12.5px] text-[#EAE7E0] outline-none focus:border-[#D8A35D]/50"
-                        title="Select SoundFont preset"
-                      >
-                        {sf2Info.presets.map((pr) => (
-                          <option key={pr.index} value={pr.index}>
-                            {pr.bank}:{pr.preset} — {pr.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  disabled={sf2Loading}
-                  onClick={() => sf2InputRef.current?.click()}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/[0.10] bg-white/[0.04] px-3 py-2 text-[13px] font-medium text-[#DEDAD2] transition hover:border-white/[0.20] hover:bg-white/[0.08] hover:text-[#FAF8F4] disabled:opacity-50"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>{sf2Info ? 'Replace .sf2 SoundFont' : 'Import .sf2 (Yamaha CFX, etc.)'}</span>
-                </button>
-                {sf2Error && (
-                  <p className="mt-1.5 text-[12px] text-rose-400">{sf2Error}</p>
-                )}
-              </div>
-
-              <div className="border-t border-white/[0.07] pt-3">
-                <div className="mb-2 flex justify-between text-[13px] text-[#B0ADA6]">
-                  <span>Piano Volume</span>
-                  <span className="font-mono text-[#F4F1EA]">{Math.round(volume * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={volume}
-                  onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                  className="minimal-slider-light w-full"
-                />
-              </div>
-            </div>
-          )}
         </header>
       )}
 
-      {/* Editorial Live Chord HUD (when sheet music is hidden or playing free) */}
-      {!settings.zenMode && !sheetOpen && settings.showChordHud !== false && chord && (
-        <div
-          className={`pointer-events-none fixed inset-x-0 z-20 flex justify-center transition-[top] duration-200 ${
-            activeSong ? 'top-[120px]' : 'top-[72px]'
-          }`}
-        >
-          <div className="flex items-baseline gap-3.5 rounded-full border border-white/[0.09] bg-[#0B0B0D]/82 px-6 py-2 backdrop-blur-xl">
-            <span className="font-editorial text-[32px] leading-none text-[#F4F1EA]">
-              {chord.name}
-            </span>
-            <span className="text-[13px] text-[#B8B5AE]">{chord.quality}</span>
-            <span className="font-mono text-[12.5px] text-[#9A9892]">
-              {chord.notes.join(' · ')}
-            </span>
+      {/* =====================================================================
+          PAGE 1: PLAY STAGE (Falling Notes + Live Chord HUD + Sheet Music)
+      ===================================================================== */}
+      {!settings.zenMode &&
+        activePage === 'play' &&
+        !sheetOpen &&
+        settings.showChordHud !== false &&
+        chord && (
+          <div
+            className={`pointer-events-none fixed inset-x-0 z-20 flex justify-center transition-[top] duration-200 ${
+              activeSong ? 'top-[120px]' : 'top-[72px]'
+            }`}
+          >
+            <div className="flex items-baseline gap-3.5 rounded-full border border-white/[0.09] bg-[#0B0B0D]/82 px-6 py-2 backdrop-blur-xl">
+              <span className="font-editorial text-[32px] leading-none text-[#F4F1EA]">
+                {chord.name}
+              </span>
+              <span className="text-[13px] text-[#B8B5AE]">{chord.quality}</span>
+              <span className="font-mono text-[12.5px] text-[#9A9892]">
+                {chord.notes.join(' · ')}
+              </span>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Zen Mode Restore Button */}
       {settings.zenMode && (
         <button
           onClick={() => setSettings((prev) => ({ ...prev, zenMode: false }))}
@@ -1837,33 +1715,19 @@ export function App() {
           title="Show Menu (Esc)"
           aria-label="Show Menu (Esc)"
         >
-          <Eye className="h-4 w-4 transition-transform duration-200 group-hover:scale-110" />
+          <Eye size={16} weight="regular" className="transition-transform duration-200 group-hover:scale-110" />
         </button>
       )}
 
-      {/* Theme & Design Studio Drawer */}
-      {!settings.zenMode && (
-        <ThemeStudioPanel
-          open={studioOpen}
-          onClose={handleCloseStudio}
-          settings={settings}
-          onChange={setSettings}
-          reverbMix={reverbMix}
-          onReverbChange={handleReverbChange}
-          onResetDefaults={handleResetDefaults}
-        />
-      )}
-
-      {/* Sheet Music (VexFlow Grand Staff) Panel — with Docked YouTube Video on the far left */}
       <SheetMusicPanel
-        open={sheetOpen}
+        open={activePage === 'play' && sheetOpen}
         zenMode={settings.zenMode}
         onClose={handleToggleSheet}
         song={activeSong}
         currentTimeMs={playerState.currentTimeMs}
         getCurrentTimeMs={getPlayerTimeMs}
         onSeek={handleSeek}
-        rightOccupied={studioOpen}
+        rightOccupied={false}
         isPlaying={playerState.isPlaying}
         onPlayPause={handlePlayPause}
         onStop={handleStop}
@@ -1874,10 +1738,14 @@ export function App() {
         hasYoutube={Boolean(activeYoutubeVideoId)}
         youtubeOpen={ytPlayerOpen}
         onToggleYoutube={handleToggleYtPlayer}
+        keyboardPlayEnabled={keyboardPlayEnabled}
+        keyboardOctaveShift={keyboardOctaveShift}
+        onToggleKeyboardPlay={() => setKeyboardPlayEnabled((v) => !v)}
         leftSlot={
           <FloatingYoutubePlayer
             ref={ytPlayerRef}
-            open={ytPlayerOpen}
+            open={activePage === 'play' && ytPlayerOpen}
+            backgroundKeepAlive={ytPlayerOpen}
             videoId={activeYoutubeVideoId}
             isPlaying={playerState.isPlaying}
             playbackRate={playerState.playbackRate}
@@ -1892,18 +1760,160 @@ export function App() {
         }
       />
 
-      {/* Harmony Lab / Advanced Chord Progression Manual */}
-      {!settings.zenMode && (
-        <HarmonyManualPanel
-          open={harmonyOpen}
-          onClose={handleCloseHarmony}
-          liveChord={chord}
-          onAuditionChord={handleAuditionChord}
-          onLoadProgression={handleLoadProgression}
-          onPlaySequence={handlePlaySequence}
+      {/* =====================================================================
+          PAGE 2: SONG LIBRARY & YOUTUBE AI TRANSCRIPTION
+      ===================================================================== */}
+      {!settings.zenMode && activePage === 'library' && (
+        <LibraryPage
+          activeSong={activeSong}
+          activeLibrarySongId={activeLibrarySongId}
+          ytUrl={ytUrl}
+          onYtUrlChange={setYtUrl}
+          isYoutubeUrl={isYoutubeUrl}
+          ytMode={ytMode}
+          onYtModeChange={setYtMode}
+          ytLoading={ytLoading}
+          ytProgress={ytProgress}
+          ytError={ytError}
+          onClearYtError={() => setYtError(null)}
+          humanizeTranscribeStage={humanizeTranscribeStage}
+          libraryRefreshKey={libraryRefreshKey}
+          onSubmitYoutube={(e) => void handleTranscribeYoutube(e)}
+          onSelectLibrarySong={handleSelectLibrarySong}
+          onRetranscribeYoutube={(url, mode) => {
+            setYtUrl(url);
+            setYtMode(mode);
+            void runYoutubeTranscribe(url, mode, true);
+          }}
+          onUploadMidiClick={() => fileInputRef.current?.click()}
+          onSwitchFreePlay={handleSwitchFreePlay}
+          onOpenStage={() => navigateTo('play')}
         />
       )}
+
+      {/* =====================================================================
+          PAGE 3: PIANO NOTION — CONSERVATORY PRACTICE & FINGERINGS
+      ===================================================================== */}
+      {!settings.zenMode && activePage === 'practice' && (
+        <PracticePage
+          midiEngine={midiEngine}
+          onAuditionChord={handleAuditionChord}
+          onLoadParsedMidi={handleLoadParsedMidi}
+        />
+      )}
+
+      {/* =====================================================================
+          PAGE 4: GARDNER READ — MUSIC NOTATION MANUAL (26 CHAPTERS)
+      ===================================================================== */}
+      {!settings.zenMode && activePage === 'notation' && (
+        <NotationPage onAuditionChord={handleAuditionChord} />
+      )}
+
+      {/* =====================================================================
+          PAGE 5: STUDIO — FULL-BLEED LIVE STAGE WORKBENCH
+      ===================================================================== */}
+      {!settings.zenMode && activePage === 'studio' && (
+        <StudioPage
+          midiEngine={midiEngine}
+          onUnlockAudio={unlockAudio}
+          settings={settings}
+          onChangeSettings={setSettings}
+          onResetDefaults={handleResetDefaults}
+          onEnterZenMode={() => {
+            navigateTo('play');
+            setSettings((prev) => ({ ...prev, zenMode: true }));
+          }}
+          soundPreset={soundPreset}
+          onPresetChange={(p) => {
+            unlockAudio();
+            handlePresetChange(p);
+          }}
+          pianoVoicing={pianoVoicing}
+          onPianoVoicingChange={handlePianoVoicingChange}
+          acousticSpace={acousticSpace}
+          onAcousticSpaceChange={handleAcousticSpaceChange}
+          sympatheticResonance={sympatheticResonance}
+          onSympatheticResonanceChange={(depth) => {
+            unlockAudio();
+            setSympatheticResonance(depth);
+          }}
+          sampleStatus={sampleStatus}
+          audioEnabled={audioEnabled}
+          onToggleAudio={toggleAudio}
+          volume={volume}
+          onVolumeChange={handleVolumeChange}
+          reverbMix={reverbMix}
+          onReverbChange={handleReverbChange}
+          sf2Info={sf2Info}
+          sf2Loading={sf2Loading}
+          sf2Error={sf2Error}
+          onImportSf2Click={() => sf2InputRef.current?.click()}
+          onSelectSf2Preset={(idx) => {
+            audioEngine.setSoundFontPreset(idx);
+            handlePresetChange('sf2');
+          }}
+          onAuditionChord={handleAuditionChord}
+          audioLatencyMode={audioLatencyMode}
+          onAudioLatencyModeChange={(m) => {
+            setAudioLatencyMode(m);
+            audioEngine.setLatencyMode(m);
+          }}
+          latencyMs={latencyMs}
+          audioLatencyMs={audioLatencyMs}
+          trimSavedMs={trimSavedMs}
+          nativeStatus={nativeStatus}
+          onOpenNativeStudio={() => navigateTo('audio')}
+          midiSupported={midiSupported}
+          midiError={midiError ?? null}
+          inputDevices={devices}
+          selectedInput={selectedDevice}
+          onSelectInput={(id) => {
+            setSelectedDevice(id);
+            midiEngine.setSelectedDevice(id);
+          }}
+          outputDevices={outputDevices}
+          selectedOutput={selectedOutput}
+          onSelectOutput={(id) => {
+            setSelectedOutput(id);
+            midiEngine.setSelectedOutput(id);
+          }}
+          onPanic={() => {
+            midiEngine.panic();
+            audioEngine.stopAll();
+            void nativeBridge.panic();
+          }}
+          keyboardPlayEnabled={keyboardPlayEnabled}
+          onToggleKeyboardPlay={() => setKeyboardPlayEnabled((v) => !v)}
+          keyboardOctaveShift={keyboardOctaveShift}
+        />
+      )}
+
+      {/* =====================================================================
+          PAGE 6: PRO AUDIO — NATIVE STUDIO LOW-LATENCY & JAM ROUTING
+      ===================================================================== */}
+      {!settings.zenMode && activePage === 'audio' && (
+        <ProAudioPage
+          bridge={nativeBridge}
+          status={nativeStatus}
+          initialVolume={volume}
+          initialReverbMix={reverbMix}
+          pianoVoicing={pianoVoicing}
+          acousticSpace={acousticSpace}
+          onChangeVoicing={handlePianoVoicingChange}
+          onChangeSpace={handleAcousticSpaceChange}
+          onOpenStudioSettings={() => navigateTo('studio')}
+        />
+      )}
+
+      {/* Global Floating 2-Octave Picture-in-Picture Pitch Piano (1-click OS Always-on-Top PiP) */}
+      <FloatingPitchPiano
+        ref={pitchPianoRef}
+        midiEngine={midiEngine}
+        onUnlockAudio={unlockAudio}
+        onStateChange={setPitchPianoState}
+      />
     </div>
+    </MotionConfig>
   );
 }
 

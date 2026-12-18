@@ -59,8 +59,24 @@ def run_all() -> None:
             extract_youtube_video_id("https://youtu.be/6jv2C-Abc12?t=10"), "piano_vocal"
         )
         assert hit is not None and hit["id"] == s1["id"]
-        # Different AI mode is NOT a cache collision
+        # Different AI mode is NOT a cache collision — same video can be saved as Piano AND Vocal Melody!
         assert db.find_youtube_cache("6jv2C-Abc12", "solo_piano") is None
+        assert db.find_youtube_cache("6jv2C-Abc12", "vocal_melody") is None
+
+        s_vocal = db.save_song(
+            title="Cinderella (Vocal Melody).mid",
+            midi_bytes=mid_a,
+            source_type="youtube",
+            youtube_url="https://www.youtube.com/watch?v=6jv2C-Abc12",
+            ai_mode="vocal_melody",
+            ai_engine_version="fcpe_vocal_v1",
+        )
+        assert s_vocal["id"] != s1["id"]
+        assert s_vocal["ai_mode"] == "vocal_melody"
+        hit_vocal = db.find_youtube_cache("6jv2C-Abc12", "vocal_melody")
+        assert hit_vocal is not None and hit_vocal["id"] == s_vocal["id"]
+        # Remove vocal song so downstream count assertions stay exact
+        assert db.delete_song(s_vocal["id"], hard=True) is True
 
         # 3. Upload deduplication by SHA256
         u1 = db.save_song(title="He's A Pirate.mid", midi_bytes=mid_b, source_type="upload")

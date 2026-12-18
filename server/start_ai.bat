@@ -13,7 +13,7 @@ call server\.venv\Scripts\activate.bat
 
 python -c "import basic_pitch, yt_dlp, fastapi, uvicorn" 2>nul
 if errorlevel 1 (
-  echo Installing AI transcription dependencies (first time only)...
+  echo Installing AI transcription dependencies ^(first time only^)...
   pip install -r server\requirements.txt
 )
 

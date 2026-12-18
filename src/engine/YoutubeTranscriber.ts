@@ -9,11 +9,17 @@ export interface AiServerHealth {
     demucs?: boolean;
     piano_transcription?: boolean;
     basic_pitch: boolean;
+    torchfcpe?: boolean;
+    beat_this?: boolean;
+    transkun?: boolean;
+    audio_separator?: boolean;
     device?: string;
   };
 }
 
-export type YoutubeTranscribeMode = 'piano_vocal' | 'piano_band' | 'solo_piano';
+export type YoutubeTranscribeMode = 'piano_vocal' | 'piano_band' | 'solo_piano' | 'vocal_melody';
+export type YoutubeTranscribeQuality = 'ultra' | 'fast';
+export type YoutubeDereverbMode = 'auto' | 'on' | 'off';
 
 export interface TranscribeProgress {
   progress: number;
@@ -58,7 +64,8 @@ export async function transcribeYoutubeUrl(
   url: string,
   onProgress?: (p: TranscribeProgress) => void,
   mode: YoutubeTranscribeMode = 'solo_piano',
-  forceRetranscribe = false
+  forceRetranscribe = false,
+  options?: { quality?: YoutubeTranscribeQuality; dereverb?: YoutubeDereverbMode }
 ): Promise<{
   title: string;
   buffer: ArrayBuffer;
@@ -77,6 +84,8 @@ export async function transcribeYoutubeUrl(
         mode,
         isolate_piano: mode !== 'solo_piano',
         force_retranscribe: forceRetranscribe,
+        quality: options?.quality ?? 'ultra',
+        dereverb: options?.dereverb ?? 'auto',
       }),
     });
   } catch {

@@ -1,5 +1,5 @@
 import { PRESET_THEMES } from './themes';
-import { SoundPreset, VisualizerSettings } from '../types/midi';
+import { AcousticSpace, PianoVoicing, SoundPreset, VisualizerSettings } from '../types/midi';
 
 export const SETTINGS_STORAGE_KEY = 'piamid_user_settings_v3';
 
@@ -7,6 +7,9 @@ export interface PersistedAppSettings {
   visualizer: VisualizerSettings;
   audioEnabled: boolean;
   soundPreset: SoundPreset;
+  pianoVoicing: PianoVoicing;
+  acousticSpace: AcousticSpace;
+  sympatheticResonance: number;
   volume: number;
   reverbMix: number;
   metronomeVolume: number;
@@ -39,8 +42,11 @@ export function createDefaultAppSettings(): PersistedAppSettings {
     },
     audioEnabled: true,
     soundPreset: 'grand',
-    volume: 0.8,
-    reverbMix: 0.24,
+    pianoVoicing: 'studio_ballad',
+    acousticSpace: 'studio_room',
+    sympatheticResonance: 0.6,
+    volume: 0.82,
+    reverbMix: 0.28,
     metronomeVolume: 0.65,
     timeSignature: [4, 4],
     keyboardPlayEnabled: true,
@@ -75,6 +81,31 @@ export function loadPersistedSettings(): PersistedAppSettings {
       ? (parsed.soundPreset as SoundPreset)
       : defaults.soundPreset;
 
+    const validVoicings: PianoVoicing[] = [
+      'studio_ballad',
+      'concert_hall',
+      'intimate_felt',
+      'bright_stage',
+    ];
+    const pianoVoicing = validVoicings.includes(parsed.pianoVoicing as PianoVoicing)
+      ? (parsed.pianoVoicing as PianoVoicing)
+      : defaults.pianoVoicing;
+
+    const validSpaces: AcousticSpace[] = [
+      'studio_room',
+      'scoring_stage',
+      'concert_hall',
+      'cathedral',
+    ];
+    const acousticSpace = validSpaces.includes(parsed.acousticSpace as AcousticSpace)
+      ? (parsed.acousticSpace as AcousticSpace)
+      : defaults.acousticSpace;
+
+    const sympatheticResonance =
+      typeof parsed.sympatheticResonance === 'number'
+        ? Math.max(0, Math.min(1, parsed.sympatheticResonance))
+        : defaults.sympatheticResonance;
+
     const timeSig =
       Array.isArray(parsed.timeSignature) &&
       parsed.timeSignature.length === 2 &&
@@ -88,6 +119,9 @@ export function loadPersistedSettings(): PersistedAppSettings {
       audioEnabled:
         typeof parsed.audioEnabled === 'boolean' ? parsed.audioEnabled : defaults.audioEnabled,
       soundPreset,
+      pianoVoicing,
+      acousticSpace,
+      sympatheticResonance,
       volume: typeof parsed.volume === 'number' ? parsed.volume : defaults.volume,
       reverbMix: typeof parsed.reverbMix === 'number' ? parsed.reverbMix : defaults.reverbMix,
       metronomeVolume:

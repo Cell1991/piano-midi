@@ -1,4 +1,10 @@
-import { ParsedMidiFile, ParsedMidiNote, ParsedPedalEvent, ParsedTempoEvent } from '../types/midi';
+import {
+  ParsedMidiFile,
+  ParsedMidiNote,
+  ParsedPedalChange,
+  ParsedPedalEvent,
+  ParsedTempoEvent,
+} from '../types/midi';
 
 /**
  * Zero-dependency Standard MIDI File (.mid) parser supporting Format 0 & Format 1,
@@ -193,8 +199,10 @@ export function parseMidiFile(buffer: ArrayBuffer, fileName = 'Untitled.mid'): P
   >();
   const notes: ParsedMidiNote[] = [];
   const rawPedals: ParsedPedalEvent[] = [];
+  const rawPedalChanges: ParsedPedalChange[] = [];
   const tempoChanges: ParsedTempoEvent[] = [{ beat: 0, bpm: 120, timeMs: 0 }];
   let pedalDownStartMs: number | null = null;
+  let lastRawPedalDown: boolean | null = null;
 
   for (const ev of rawEvents) {
     const deltaTicks = ev.tick - lastTick;
@@ -215,7 +223,17 @@ export function parseMidiFile(buffer: ArrayBuffer, fileName = 'Untitled.mid'): P
         tempoChanges.push({ beat, bpm: bpmVal, timeMs: currentMs });
       }
     } else if (ev.type === 'pedal') {
-      if (ev.pedalDown) {
+      const isDown = Boolean(ev.pedalDown);
+      if (isDown !== lastRawPedalDown) {
+        const lastChange = rawPedalChanges[rawPedalChanges.length - 1];
+        if (lastChange && Math.abs(lastChange.timeMs - currentMs) < 0.5) {
+          lastChange.down = isDown;
+        } else {
+          rawPedalChanges.push({ timeMs: currentMs, down: isDown });
+        }
+        lastRawPedalDown = isDown;
+      }
+      if (isDown) {
         if (pedalDownStartMs === null) {
           pedalDownStartMs = currentMs;
         }
@@ -298,6 +316,9 @@ export function parseMidiFile(buffer: ArrayBuffer, fileName = 'Untitled.mid'): P
   if (pedalDownStartMs !== null && currentMs - pedalDownStartMs >= 160) {
     rawPedals.push({ startTimeMs: pedalDownStartMs, endTimeMs: currentMs });
   }
+  if (lastRawPedalDown === true) {
+    rawPedalChanges.push({ timeMs: Math.max(durationMs, currentMs), down: false });
+  }
 
   // Merge micro-repedals (< 90ms gap) for clean musical engraving
   const pedalEvents: ParsedPedalEvent[] = [];
@@ -318,6 +339,7 @@ export function parseMidiFile(buffer: ArrayBuffer, fileName = 'Untitled.mid'): P
     bpm: nativeBpm,
     timeSignature: detectedTimeSig ?? [4, 4],
     pedalEvents: pedalEvents.length > 0 ? pedalEvents : undefined,
+    rawPedalChanges: rawPedalChanges.length > 0 ? rawPedalChanges : undefined,
     tempoChanges,
   };
 }

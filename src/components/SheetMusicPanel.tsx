@@ -15,9 +15,7 @@ import {
   Renderer,
   Stave,
   StaveConnector,
-  StaveHairpin,
   StaveNote,
-  StaveTie,
   Stroke,
   TextBracket,
   Tremolo,
@@ -28,8 +26,12 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Download,
+  FileCode2,
+  Keyboard,
   Pause,
   Play,
+  Printer,
   Repeat,
   RotateCcw,
   Timer,
@@ -43,6 +45,24 @@ import {
   quantizeMidiToMeasures,
 } from '../engine/SheetMusicQuantizer';
 import { detectSongKey } from '../engine/KeyDetector';
+import { chordToRomanNumeral } from '../engine/RomanNumeralAnalyzer';
+import {
+  LogicalPedalSpan,
+  computeSafeDynamicPosition,
+  computeSafeOctaveBracketBaselineY,
+  drawMeasureSlurs,
+  drawNativeAlternatingTremolos,
+  drawSafeHairpin,
+  drawSmartEngravedTies,
+  drawSmuflBreathMark,
+  drawSmuflCaesura,
+  drawSmuflDynamic,
+  drawSmuflPedalBrackets,
+  enforceCrossBarTiedAccidentals,
+  findMatchingTieIndexes,
+  toClassicalAlternatingTremoloConfig,
+} from '../engine/SmuflEngraver';
+import { downloadMusicXml, printEngravedScorePdf } from '../engine/SheetPrintExporter';
 
 interface SheetMusicPanelProps {
   open: boolean;
@@ -65,6 +85,10 @@ interface SheetMusicPanelProps {
   hasYoutube?: boolean;
   youtubeOpen?: boolean;
   onToggleYoutube?: () => void;
+  // Computer Keyboard piano play toggle
+  keyboardPlayEnabled?: boolean;
+  keyboardOctaveShift?: number;
+  onToggleKeyboardPlay?: () => void;
   leftSlot?: React.ReactNode;
 }
 
@@ -95,9 +119,10 @@ interface GlissandoLabel {
   angleDeg: number;
 }
 
-interface PedalMark {
-  pressX: number;
-  releaseX?: number;
+interface RomanLabel {
+  x: number;
+  y: number;
+  text: string;
 }
 
 // Official SMuFL Bravura glyph for engraved glissando wiggle (same glyph used by MuseScore / Dorico)
@@ -336,9 +361,10 @@ function toVexNotes(
   events: QuantizedNotationEvent[],
   clef: 'treble' | 'bass',
   tsNum: number,
-  tsDen: number
+  tsDen: number,
+  forcedStemDirection?: 1 | -1
 ): StaveNote[] {
-  return events.map((ev) => {
+  return events.map((ev, evIdx) => {
     const dotCount = countDurationDots(ev.duration);
     if (ev.isRest) {
       if (ev.isWholeBarRest) {
@@ -354,14 +380,23 @@ function toVexNotes(
         });
       }
       const baseDur = dotCount > 0 ? ev.duration.slice(0, -dotCount) : ev.duration;
+      // Behind Bars p. 51: Separate rest vertical heights cleanly in 2-voice bars (V1 high, V2 low)
       const restKey =
-        baseDur === 'w'
+        forcedStemDirection === 1
           ? clef === 'treble'
-            ? 'd/5'
-            : 'f/3'
-          : clef === 'treble'
-            ? 'b/4'
-            : 'd/3';
+            ? 'e/5'
+            : 'g/3'
+          : forcedStemDirection === -1
+            ? clef === 'treble'
+              ? 'g/4'
+              : 'b/2'
+            : baseDur === 'w'
+              ? clef === 'treble'
+                ? 'd/5'
+                : 'f/3'
+              : clef === 'treble'
+                ? 'b/4'
+                : 'd/3';
       const restNote = new StaveNote({
         clef,
         keys: [restKey],
@@ -373,12 +408,58 @@ function toVexNotes(
       return restNote;
     }
 
-    const noteCfg = {
-      clef,
-      keys: ev.keys,
-      duration: toVexNumericDuration(ev.duration, false),
-      autoStem: true,
-    };
+    const prevEv = evIdx > 0 ? events[evIdx - 1] : undefined;
+    const nextEv = evIdx + 1 < events.length ? events[evIdx + 1] : undefined;
+    const isPairedStart =
+      ev.tremolo !== undefined &&
+      ev.tremoloPairId !== undefined &&
+      ev.tremoloPairRole === 'start' &&
+      nextEv?.tremoloPairId === ev.tremoloPairId &&
+      nextEv?.tremoloPairRole === 'end';
+    const isPairedEnd =
+      ev.tremolo !== undefined &&
+      ev.tremoloPairId !== undefined &&
+      ev.tremoloPairRole === 'end' &&
+      prevEv?.tremoloPairId === ev.tremoloPairId &&
+      prevEv?.tremoloPairRole === 'start';
+
+    // Behind Bars p. 229: Both halves of a 2-note fingered tremolo MUST share the same stem direction
+    // (computed from the pair's average staff position so stems stay parallel for the floating bars).
+    let effectiveStemDir = forcedStemDirection;
+    if (!effectiveStemDir && (isPairedStart || isPairedEnd)) {
+      const partner = isPairedStart ? nextEv! : prevEv!;
+      const rankOf = (k: string): number => {
+        const m = /^([a-g])[#b]?\/(\d+)$/i.exec(k);
+        if (!m) return 34;
+        return Number(m[2]) * 7 + Math.max(0, 'cdefgab'.indexOf(m[1].toLowerCase()));
+      };
+      const allKeys = [...ev.keys, ...partner.keys];
+      const avgRank = allKeys.reduce((acc, k) => acc + rankOf(k), 0) / Math.max(1, allKeys.length);
+      const midLineRank = clef === 'treble' ? 34 : 22; // B4 treble / D3 bass
+      effectiveStemDir = avgRank >= midLineRank ? -1 : 1;
+    }
+
+    const baseNoteCfg = effectiveStemDir
+      ? {
+          clef,
+          keys: ev.keys,
+          duration: toVexNumericDuration(ev.duration, false),
+          stemDirection: effectiveStemDir,
+          autoStem: false,
+        }
+      : {
+          clef,
+          keys: ev.keys,
+          duration: toVexNumericDuration(ev.duration, false),
+          autoStem: true,
+        };
+    // Behind Bars p. 227: Upgrade paired alternating tremolos to authentic classical hollow-head durations
+    // (`q <-> q` for 1 beat, `h <-> h` for 2 beats, `w <-> w` for 4 beats) via VexFlow 5 native `AlternatingTremolo.endpoint`!
+    const altTremCfg =
+      (isPairedStart || isPairedEnd) && ev.tremolo && !ev.isCue
+        ? toClassicalAlternatingTremoloConfig(baseNoteCfg, ev.duration, ev.tremolo)
+        : null;
+    const noteCfg = altTremCfg ?? baseNoteCfg;
     const staveNote = ev.isCue ? new CueStaveNote(noteCfg) : new StaveNote(noteCfg);
     for (let d = 0; d < dotCount; d++) {
       Dot.buildAndAttach([staveNote], { all: true });
@@ -401,7 +482,7 @@ function toVexNotes(
       }
       staveNote.addModifier(orn);
     }
-    if (ev.tremolo) {
+    if (ev.tremolo && !isPairedStart && !isPairedEnd) {
       staveNote.addModifier(new Tremolo(ev.tremolo));
     }
     if (ev.graceNotes && ev.graceNotes.length > 0) {
@@ -503,78 +584,6 @@ function attachFinalArticulations(
   });
 }
 
-/**
- * Behind Bars p. 81: A note tied across a barline does NOT repeat its accidental in the new bar;
- * however, if that same pitch is re-attacked later in the new bar, the accidental MUST be printed then.
- */
-function enforceCrossBarTiedAccidentals(
-  prevEvents: QuantizedNotationEvent[] | undefined,
-  curEvents: QuantizedNotationEvent[],
-  curNotes: StaveNote[]
-): void {
-  if (!prevEvents || prevEvents.length === 0 || curEvents.length === 0 || curNotes.length === 0) return;
-  const prevLast = prevEvents[prevEvents.length - 1];
-  const curFirst = curEvents[0];
-  if (!prevLast?.tieToNext || !curFirst?.tieFromPrev || curFirst.isRest) return;
-
-  const firstNote = curNotes[0];
-  const modifiers = firstNote.getModifiers();
-  const suppressedByPitch = new Map<string, string>();
-
-  curFirst.keys.forEach((keyStr, keyIndex) => {
-    if (!prevLast.keys.includes(keyStr)) return;
-    for (let mIdx = modifiers.length - 1; mIdx >= 0; mIdx--) {
-      const mod = modifiers[mIdx];
-      if (mod.getCategory() === Accidental.CATEGORY && mod.getIndex() === keyIndex) {
-        const accType = (mod as Accidental).type;
-        modifiers.splice(mIdx, 1);
-        suppressedByPitch.set(keyStr, accType);
-        break;
-      }
-    }
-  });
-
-  if (suppressedByPitch.size === 0) return;
-
-  // If a later non-tied note in the same bar re-attacks a pitch whose accidental was suppressed on bar-start tie,
-  // print the accidental on that first re-attacked note (since the barline cancelled the previous bar's sign).
-  for (let i = 1; i < curEvents.length && suppressedByPitch.size > 0; i++) {
-    const ev = curEvents[i];
-    if (ev.isRest) continue;
-    const sn = curNotes[i];
-    if (!sn) continue;
-    ev.keys.forEach((keyStr, keyIndex) => {
-      const pendingAcc = suppressedByPitch.get(keyStr);
-      if (!pendingAcc) return;
-      if (!ev.tieFromPrev) {
-        const alreadyHasAcc = sn
-          .getModifiers()
-          .some((mod) => mod.getCategory() === Accidental.CATEGORY && mod.getIndex() === keyIndex);
-        if (!alreadyHasAcc) {
-          sn.addModifier(new Accidental(pendingAcc), keyIndex);
-        }
-        suppressedByPitch.delete(keyStr);
-      }
-    });
-  }
-}
-
-function findMatchingTieIndexes(
-  a: QuantizedNotationEvent,
-  b: QuantizedNotationEvent
-): { firstIndexes: number[]; lastIndexes: number[] } {
-  const firstIndexes: number[] = [];
-  const lastIndexes: number[] = [];
-  for (let i = 0; i < a.keys.length; i++) {
-    const matchIdx = b.keys.indexOf(a.keys[i]);
-    if (matchIdx >= 0) {
-      firstIndexes.push(i);
-      lastIndexes.push(matchIdx);
-    }
-  }
-  return { firstIndexes, lastIndexes };
-}
-
 export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
   open,
   onClose,
@@ -585,7 +594,6 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
   rightOccupied = false,
   isPlaying = false,
   onPlayPause,
-  onStop,
   onLoopRangeChange,
   metronomeEnabled = false,
   onToggleMetronome,
@@ -594,6 +602,9 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
   hasYoutube = false,
   youtubeOpen = false,
   onToggleYoutube,
+  keyboardPlayEnabled = false,
+  keyboardOctaveShift = 0,
+  onToggleKeyboardPlay,
   leftSlot,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -624,6 +635,11 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
   const [noteLabels, setNoteLabels] = useState<NoteLabel[]>([]);
   const [scoreWidth, setScoreWidth] = useState(0);
   const [showNoteNames, setShowNoteNames] = useState(false);
+  const [showRomanNumerals, setShowRomanNumerals] = useState(false);
+  const showRomanNumeralsRef = useRef(showRomanNumerals);
+  showRomanNumeralsRef.current = showRomanNumerals;
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const [isDraggingScore, setIsDraggingScore] = useState(false);
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopStartBar, setLoopStartBar] = useState(1);
@@ -696,6 +712,25 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
     );
   }, [youtubeOpen, rightOccupied, open]);
 
+  // Close export popover when clicking outside or pressing Escape
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [exportMenuOpen]);
+
   // Cleanup any active rAF loops on unmount
   useEffect(() => {
     return () => {
@@ -741,45 +776,109 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
       const nextBassClef = nextMeasure?.bassClef ?? bassClef;
       const hasEndClefChange = nextMeasure !== undefined && nextBassClef !== bassClef;
 
-      const trebleNotes = toVexNotes(m.treble, 'treble', tsNum, tsDen);
-      const bassNotes = toVexNotes(m.bass, bassClef, tsNum, tsDen);
+      const hasTrebleV2 = Boolean(m.trebleVoice2 && m.trebleVoice2.length > 0);
+      const hasBassV2 = Boolean(m.bassVoice2 && m.bassVoice2.length > 0);
+
+      const trebleNotes = toVexNotes(m.treble, 'treble', tsNum, tsDen, hasTrebleV2 ? 1 : undefined);
+      const trebleNotes2 =
+        hasTrebleV2 && m.trebleVoice2
+          ? toVexNotes(m.trebleVoice2, 'treble', tsNum, tsDen, -1)
+          : [];
+      const bassNotes = toVexNotes(m.bass, bassClef, tsNum, tsDen, hasBassV2 ? 1 : undefined);
+      const bassNotes2 =
+        hasBassV2 && m.bassVoice2
+          ? toVexNotes(m.bassVoice2, bassClef, tsNum, tsDen, -1)
+          : [];
 
       // Build Triplet Tuplets BEFORE Voice.addTickables & Beam.generateBeams so ticks scale by 2/3 cleanly
       const trebleTuplets = buildTuplets(m.treble, trebleNotes);
+      const trebleTuplets2 =
+        hasTrebleV2 && m.trebleVoice2 ? buildTuplets(m.trebleVoice2, trebleNotes2) : [];
       const bassTuplets = buildTuplets(m.bass, bassNotes);
+      const bassTuplets2 =
+        hasBassV2 && m.bassVoice2 ? buildTuplets(m.bassVoice2, bassNotes2) : [];
 
       const trebleVoice = new Voice({ numBeats: tsNum, beatValue: tsDen }).setStrict(false);
+      const trebleVoice2 = hasTrebleV2
+        ? new Voice({ numBeats: tsNum, beatValue: tsDen }).setStrict(false)
+        : null;
       const bassVoice = new Voice({ numBeats: tsNum, beatValue: tsDen }).setStrict(false);
+      const bassVoice2 = hasBassV2
+        ? new Voice({ numBeats: tsNum, beatValue: tsDen }).setStrict(false)
+        : null;
       trebleVoice.addTickables(trebleNotes);
+      if (trebleVoice2) trebleVoice2.addTickables(trebleNotes2);
       bassVoice.addTickables(bassNotes);
+      if (bassVoice2) bassVoice2.addTickables(bassNotes2);
 
-      // Apply accidentals independently per staff + enforce Behind Bars p. 81 cross-barline tied accidental rule
-      Accidental.applyAccidentals([trebleVoice], vexKeySpec);
-      Accidental.applyAccidentals([bassVoice], vexKeySpec);
-      enforceCrossBarTiedAccidentals(prevMeasure?.treble, m.treble, trebleNotes);
-      enforceCrossBarTiedAccidentals(prevMeasure?.bass, m.bass, bassNotes);
+      const trebleVoices = trebleVoice2 ? [trebleVoice, trebleVoice2] : [trebleVoice];
+      const bassVoices = bassVoice2 ? [bassVoice, bassVoice2] : [bassVoice];
+
+      // Apply accidentals jointly across Voice 1 + Voice 2 on each staff (Gardner Read Ch. 9 Ex. 9-14/9-15/9-17!)
+      Accidental.applyAccidentals(trebleVoices, vexKeySpec);
+      Accidental.applyAccidentals(bassVoices, vexKeySpec);
+      const trebleShiftChanged = (prevMeasure?.trebleOctaveShift ?? 0) !== (m.trebleOctaveShift ?? 0);
+      const bassShiftChanged = (prevMeasure?.bassOctaveShift ?? 0) !== (m.bassOctaveShift ?? 0);
+      enforceCrossBarTiedAccidentals(prevMeasure?.treble, m.treble, trebleNotes, {
+        octaveShiftChanged: trebleShiftChanged,
+      });
+      if (m.trebleVoice2 && trebleNotes2.length > 0) {
+        enforceCrossBarTiedAccidentals(prevMeasure?.trebleVoice2, m.trebleVoice2, trebleNotes2, {
+          octaveShiftChanged: trebleShiftChanged,
+        });
+      }
+      enforceCrossBarTiedAccidentals(prevMeasure?.bass, m.bass, bassNotes, {
+        octaveShiftChanged: bassShiftChanged,
+      });
+      if (m.bassVoice2 && bassNotes2.length > 0) {
+        enforceCrossBarTiedAccidentals(prevMeasure?.bassVoice2, m.bassVoice2, bassNotes2, {
+          octaveShiftChanged: bassShiftChanged,
+        });
+      }
       scaleCueAccidentals(trebleNotes);
+      if (trebleNotes2.length > 0) scaleCueAccidentals(trebleNotes2);
       scaleCueAccidentals(bassNotes);
+      if (bassNotes2.length > 0) scaleCueAccidentals(bassNotes2);
 
       // Meter-exact beaming BEFORE attaching articulations & formatting so stem directions are final
       const trebleBeams = Beam.generateBeams(trebleNotes, {
         groups: beamGroups,
         beamRests: false,
-        maintainStemDirections: false,
+        maintainStemDirections: hasTrebleV2,
+        stemDirection: hasTrebleV2 ? 1 : undefined,
       });
+      const trebleBeams2 =
+        trebleNotes2.length > 0
+          ? Beam.generateBeams(trebleNotes2, {
+              groups: beamGroups,
+              beamRests: false,
+              maintainStemDirections: true,
+              stemDirection: -1,
+            })
+          : [];
       const bassBeams = Beam.generateBeams(bassNotes, {
         groups: beamGroups,
         beamRests: false,
-        maintainStemDirections: false,
+        maintainStemDirections: hasBassV2,
+        stemDirection: hasBassV2 ? 1 : undefined,
       });
+      const bassBeams2 =
+        bassNotes2.length > 0
+          ? Beam.generateBeams(bassNotes2, {
+              groups: beamGroups,
+              beamRests: false,
+              maintainStemDirections: true,
+              stemDirection: -1,
+            })
+          : [];
       // Behind Bars p. 25: On 32nd-note beams, break secondary/tertiary beams at each 8th note (4+4)
-      for (const b of trebleBeams) {
+      for (const b of [...trebleBeams, ...trebleBeams2]) {
         if (b.getBeamCount() >= 3) b.renderOptions.secondaryBreakTicks = 2048;
         if (b.getNotes().every((bn) => bn instanceof CueStaveNote)) {
           b.renderOptions.beamWidth = 3.5;
         }
       }
-      for (const b of bassBeams) {
+      for (const b of [...bassBeams, ...bassBeams2]) {
         if (b.getBeamCount() >= 3) b.renderOptions.secondaryBreakTicks = 2048;
         if (b.getNotes().every((bn) => bn instanceof CueStaveNote)) {
           b.renderOptions.beamWidth = 3.5;
@@ -788,10 +887,12 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
 
       // Attach staccato, tenuto & accent opposite the FINAL stem direction (never collides with beams/stems)
       attachFinalArticulations(m.treble, trebleNotes);
+      if (m.trebleVoice2 && trebleNotes2.length > 0) attachFinalArticulations(m.trebleVoice2, trebleNotes2);
       attachFinalArticulations(m.bass, bassNotes);
+      if (m.bassVoice2 && bassNotes2.length > 0) attachFinalArticulations(m.bassVoice2, bassNotes2);
 
-      const formatter = new Formatter().joinVoices([trebleVoice]).joinVoices([bassVoice]);
-      const minNoteW = formatter.preCalculateMinTotalWidth([trebleVoice, bassVoice]);
+      const formatter = new Formatter().joinVoices(trebleVoices).joinVoices(bassVoices);
+      const minNoteW = formatter.preCalculateMinTotalWidth([...trebleVoices, ...bassVoices]);
       const measureChords = m.chords ?? (m.chordLabel ? [{ fraction: 0, label: m.chordLabel }] : []);
       let minChordW = 0;
       if (measureChords.length === 1) {
@@ -804,7 +905,11 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
         const frac1 = Math.max(0.25, measureChords[1].fraction || 0.5);
         minChordW = Math.max((w0 + 18) / frac1, (w1 + 22) / Math.max(0.25, 1 - frac1));
       }
-      const formatW = Math.max(220, minNoteW + 44, Math.ceil(minChordW));
+      const graceCount =
+        m.treble.reduce((s, e) => s + (e.graceNotes?.length ?? 0), 0) +
+        m.bass.reduce((s, e) => s + (e.graceNotes?.length ?? 0), 0);
+      const gracePad = graceCount * 22;
+      const formatW = Math.max(220, minNoteW + 44 + gracePad, Math.ceil(minChordW));
       const endClefPad = hasEndClefChange ? 28 : 0;
       const staveW = formatW + (isFirst ? 104 + keySigPad : 30) + endClefPad;
 
@@ -815,13 +920,19 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
         nextBassClef,
         hasEndClefChange,
         trebleNotes,
+        trebleNotes2,
         bassNotes,
+        bassNotes2,
         trebleBeams,
+        trebleBeams2,
         bassBeams,
+        bassBeams2,
         trebleTuplets,
+        trebleTuplets2,
         bassTuplets,
-        trebleVoice,
-        bassVoice,
+        bassTuplets2,
+        trebleVoices,
+        bassVoices,
         formatter,
         formatW,
         staveW,
@@ -848,69 +959,18 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
       hasAcc: boolean;
     }
     const glissMap = new Map<number, { start?: GlissEndpoint; end?: GlissEndpoint }>();
-    const drawStyledTie = (tie: StaveTie, direction?: number, compact = false) => {
-      if (direction !== undefined) {
-        tie.setDirection(direction);
-      }
-      // Behind Bars p. 62: Slender, delicate engraved tie arc (~2.2px tapered middle, crisp tips)
-      tie.renderOptions.cp1 = compact ? 4.8 : 6.2;
-      tie.renderOptions.cp2 = compact ? 6.8 : 8.6;
-      tie.renderOptions.cp1Short = 4.2;
-      tie.renderOptions.cp2Short = 6.2;
-      tie.renderOptions.shortTieCutoff = 32;
-      tie.renderOptions.yShift = compact ? 3.5 : 4.5;
-      tie.renderOptions.firstXShift = 1;
-      tie.renderOptions.lastXShift = -1;
-      tie.setStyle({
-        fillStyle: '#18181b',
-        strokeStyle: '#18181b',
-        lineWidth: 0.2,
-      });
-      tie.setContext(context).draw();
-    };
-    // Behind Bars p. 66-67: Single-note opposite-stem ties curve UP (-1);
-    // multi-note tied chords split outer ties outward (top UP -1, bottom DOWN +1) with compact inner curves.
-    const drawSmartTies = (
-      firstNote: StaveNote,
-      lastNote: StaveNote,
-      firstIndexes: number[],
-      lastIndexes: number[]
-    ) => {
-      if (firstIndexes.length === 0) return;
-      if (firstIndexes.length === 1) {
-        const d1 = firstNote.getStemDirection();
-        const d2 = lastNote.getStemDirection();
-        const dir = d1 !== d2 ? -1 : undefined;
-        drawStyledTie(
-          new StaveTie({ firstNote, lastNote, firstIndexes, lastIndexes }),
-          dir,
-          false
-        );
-        return;
-      }
-      const isDenseChord = firstIndexes.length >= 3;
-      const splitAt = Math.ceil(firstIndexes.length / 2);
-      const lowFirst = firstIndexes.slice(0, splitAt);
-      const lowLast = lastIndexes.slice(0, splitAt);
-      const highFirst = firstIndexes.slice(splitAt);
-      const highLast = lastIndexes.slice(splitAt);
-      if (lowFirst.length > 0) {
-        drawStyledTie(
-          new StaveTie({ firstNote, lastNote, firstIndexes: lowFirst, lastIndexes: lowLast }),
-          1,
-          isDenseChord
-        );
-      }
-      if (highFirst.length > 0) {
-        drawStyledTie(
-          new StaveTie({ firstNote, lastNote, firstIndexes: highFirst, lastIndexes: highLast }),
-          -1,
-          isDenseChord
-        );
-      }
-    };
     let x = 20;
     let lastChordRightX = -Infinity;
+    const collectedRomans: RomanLabel[] = [];
+    const renderedStaves: { treble: Stave; bass: Stave | null }[] = [];
+    // Render a clean, vertically centered Single-Staff Lead Sheet when Bass is empty across the whole piece (e.g. Vocal Melody)
+    const isMelodyOnlyScore =
+      prepared.length > 0 &&
+      prepared.every(
+        (p) =>
+          p.m.bass.every((e) => e.isRest) &&
+          (!p.m.bassVoice2 || p.m.bassVoice2.every((e) => e.isRest))
+      );
 
     prepared.forEach((p, idx) => {
       const {
@@ -920,52 +980,72 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
         nextBassClef,
         hasEndClefChange,
         trebleNotes,
+        trebleNotes2,
         bassNotes,
+        bassNotes2,
         trebleBeams,
+        trebleBeams2,
         bassBeams,
+        bassBeams2,
         trebleTuplets,
+        trebleTuplets2,
         bassTuplets,
-        trebleVoice,
-        bassVoice,
+        bassTuplets2,
+        trebleVoices,
+        bassVoices,
         formatter,
         formatW,
         staveW,
       } = p;
       const isLast = idx === prepared.length - 1;
 
-      // Generous 102px Grand Staff center gap (Treble lines 114..154, Bass lines 256..296)
-      // prevents downward Treble beams from colliding with high Bass ledger lines or dynamics.
-      const trebleStave = new Stave(x, 74, staveW);
-      const bassStave = new Stave(x, 216, staveW);
+      // Behind Bars p. 308 concert-piano 2-voice Grand Staff gap: 84px (8.4 staff spaces)
+      // Treble lines 114..154, Bass lines 238..278 -> spacious center corridor for Voice-2 stems/ties/dynamics,
+      // plus generous headroom for 8va (top) & 8vb + Ped. (bottom) inside SYSTEM_HEIGHT=384!
+      const trebleStave = new Stave(x, isMelodyOnlyScore ? 144 : 74, staveW);
+      const bassStave = isMelodyOnlyScore ? null : new Stave(x, 198, staveW);
+      renderedStaves.push({ treble: trebleStave, bass: bassStave });
       trebleStave.setMeasure(m.measureIndex + 1);
 
       if (isFirst) {
-        trebleStave.addClef('treble').addKeySignature(vexKeySpec).addTimeSignature(`${tsNum}/${tsDen}`);
-        bassStave.addClef(bassClef).addKeySignature(vexKeySpec).addTimeSignature(`${tsNum}/${tsDen}`);
+        if (m.trebleClef === 'treble_8vb') {
+          trebleStave.addClef('treble', undefined, '8vb').addKeySignature(vexKeySpec).addTimeSignature(`${tsNum}/${tsDen}`);
+        } else {
+          trebleStave.addClef('treble').addKeySignature(vexKeySpec).addTimeSignature(`${tsNum}/${tsDen}`);
+        }
+        bassStave?.addClef(bassClef).addKeySignature(vexKeySpec).addTimeSignature(`${tsNum}/${tsDen}`);
       }
-      if (hasEndClefChange && !isLast) {
+      if (!isMelodyOnlyScore && hasEndClefChange && !isLast && bassStave) {
         bassStave.addEndClef(nextBassClef, 'small');
       }
       if (isLast) {
         trebleStave.setEndBarType(BarlineType.END);
-        bassStave.setEndBarType(BarlineType.END);
+        bassStave?.setEndBarType(BarlineType.END);
+      } else if (m.sectionBarline === 'double') {
+        trebleStave.setEndBarType(BarlineType.DOUBLE);
+        bassStave?.setEndBarType(BarlineType.DOUBLE);
       }
 
       trebleStave.setContext(context).draw();
-      bassStave.setContext(context).draw();
+      bassStave?.setContext(context).draw();
 
-      // Classical Tempo Marking (♩ = BPM) cleanly above Bar 1 Treble (like pro transcriptions)
+      // Classical Tempo Marking (♩ = BPM) cleanly above Bar 1 Treble clef (clear of chords & 8va)
       if (isFirst && song.bpm) {
         context.save();
         context.setFont('Georgia, "Times New Roman", serif', 14, 'bold');
         context.setFillStyle('#18181b');
-        context.fillText(`♩ = ${Math.round(song.bpm)}`, x + 52, 54);
+        context.fillText(`♩ = ${Math.round(song.bpm)}`, x + 36, isMelodyOnlyScore ? 130 : 54);
         context.restore();
       }
 
-      if (isLast) {
+      if (isLast && bassStave) {
         new StaveConnector(trebleStave, bassStave)
           .setType('boldDoubleRight')
+          .setContext(context)
+          .draw();
+      } else if (m.sectionBarline === 'double' && bassStave) {
+        new StaveConnector(trebleStave, bassStave)
+          .setType('thinDouble')
           .setContext(context)
           .draw();
       }
@@ -983,43 +1063,59 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
       };
       geos.push(geo);
 
-      if (isFirst) {
-        new StaveConnector(trebleStave, bassStave)
-          .setType('brace')
-          .setContext(context)
-          .draw();
-        new StaveConnector(trebleStave, bassStave)
-          .setType('singleLeft')
-          .setContext(context)
-          .draw();
-      } else {
-        new StaveConnector(trebleStave, bassStave)
-          .setType('singleLeft')
-          .setContext(context)
-          .draw();
-      }
-
-      // Draw Expressive Dynamic Marking (ppp..fff / sfz) cleanly centered in the wider Grand Staff gap
-      if (m.dynamic) {
-        const isWhisper = m.dynamic === 'ppp' || m.dynamic === 'pp' || m.dynamic === 'p';
-        const isExplosive = m.dynamic === 'fff' || m.dynamic === 'sfz';
-        const isHeavy = isExplosive || m.dynamic === 'ff' || m.dynamic === 'f';
-        context.save();
-        context.setFont(
-          'Georgia, "Times New Roman", serif',
-          isExplosive ? 17.5 : isHeavy ? 16 : isWhisper ? 14 : 15,
-          isWhisper ? 'italic' : 'italic bold'
-        );
-        context.setFillStyle(isExplosive ? '#09090b' : isHeavy ? '#18181b' : isWhisper ? '#52525b' : '#27272a');
-        context.fillText(m.dynamic, trebleStave.getNoteStartX(), 210);
-        context.restore();
+      if (bassStave) {
+        if (isFirst) {
+          new StaveConnector(trebleStave, bassStave)
+            .setType('brace')
+            .setContext(context)
+            .draw();
+          new StaveConnector(trebleStave, bassStave)
+            .setType('singleLeft')
+            .setContext(context)
+            .draw();
+        } else {
+          new StaveConnector(trebleStave, bassStave)
+            .setType('singleLeft')
+            .setContext(context)
+            .draw();
+        }
       }
 
       try {
-        formatter.format([trebleVoice, bassVoice], formatW);
+        if (isMelodyOnlyScore || !bassStave) {
+          formatter.format(trebleVoices, formatW);
+          trebleVoices.forEach((v) => v.draw(context, trebleStave));
+        } else {
+          formatter.format([...trebleVoices, ...bassVoices], formatW);
+          trebleVoices.forEach((v) => v.draw(context, trebleStave));
+          bassVoices.forEach((v) => v.draw(context, bassStave));
+        }
 
-        trebleVoice.draw(context, trebleStave);
-        bassVoice.draw(context, bassStave);
+        // Authentic Bravura SMuFL Dynamic Markings (ppp..fff / fp / sfz) placed AFTER note formatting
+        // so they strictly clear left barlines, double barlines, low Treble ledger lines, and high Bass stems!
+        const prevMeasure = idx > 0 ? prepared[idx - 1].m : undefined;
+        const dynPlacement = m.dynamic
+          ? computeSafeDynamicPosition({
+              dynamicMark: m.dynamic,
+              measureX: x,
+              measureWidth: staveW,
+              trebleStave,
+              bassStave,
+              trebleEvents: m.treble,
+              trebleEvents2: m.trebleVoice2,
+              trebleNotes,
+              trebleNotes2,
+              bassEvents: m.bass,
+              bassEvents2: m.bassVoice2,
+              bassNotes,
+              bassNotes2,
+              isMelodyOnly: isMelodyOnlyScore,
+              hasDoubleBarAtStart: prevMeasure?.sectionBarline === 'double',
+            })
+          : null;
+        if (m.dynamic && dynPlacement) {
+          drawSmuflDynamic(context, m.dynamic, dynPlacement.x, dynPlacement.y);
+        }
 
         // Draw Chord Symbols above measure (Beat 1 and Beat 3 / half-bar changes) with collision guard
         const measureChords = m.chords ?? (m.chordLabel ? [{ fraction: 0, label: m.chordLabel }] : []);
@@ -1054,41 +1150,79 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
             }
             // Guarantee at least 14px horizontal breathing room from any previous chord (even across barlines)
             chordX = Math.max(chordX, lastChordRightX + 14);
-            context.fillText(ch.label, chordX, 24);
+            const chordY = isMelodyOnlyScore ? 102 : 20;
+            context.fillText(ch.label, chordX, chordY);
+            const roman = chordToRomanNumeral(ch.label, detectedKey);
+            if (roman) {
+              collectedRomans.push({
+                x: chordX * SCALE,
+                y: (chordY + 23) * SCALE,
+                text: roman,
+              });
+            }
             lastChordRightX = chordX + textW;
           }
           context.restore();
         }
 
         trebleBeams.forEach((b) => b.setContext(context).draw());
-        bassBeams.forEach((b) => b.setContext(context).draw());
+        trebleBeams2.forEach((b) => b.setContext(context).draw());
+        if (!isMelodyOnlyScore) {
+          bassBeams.forEach((b) => b.setContext(context).draw());
+          bassBeams2.forEach((b) => b.setContext(context).draw());
+        }
         trebleTuplets.forEach((t) => t.setContext(context).draw());
-        bassTuplets.forEach((t) => t.setContext(context).draw());
+        trebleTuplets2.forEach((t) => t.setContext(context).draw());
+        if (!isMelodyOnlyScore) {
+          bassTuplets.forEach((t) => t.setContext(context).draw());
+          bassTuplets2.forEach((t) => t.setContext(context).draw());
+        }
 
-        // Crescendo (<) and Decrescendo (>) Hairpins cleanly in the Grand Staff center gap
+        // Authentic VexFlow 5 Native Alternating Tremolos (`q <-> q`, `h <-> h`, `w <-> w`)
+        drawNativeAlternatingTremolos(context, m.treble, trebleNotes);
+        if (!isMelodyOnlyScore) {
+          drawNativeAlternatingTremolos(context, m.bass, bassNotes);
+        }
+
+        // Authentic Legato Phrase Slurs (VexFlow 5 native Curve; arches ABOVE when 2 voices share staff!)
+        drawMeasureSlurs(context, m.treble, trebleNotes, Boolean(m.trebleVoice2 && trebleNotes2.length > 0));
+
+        // Authentic Bravura SMuFL Breath Marks (`,`, U+E4CE) at melodic phrase releases
+        m.treble.forEach((ev, eIdx) => {
+          if (ev.breathMark && trebleNotes[eIdx]) {
+            const bx = Math.min(
+              trebleStave.getX() + trebleStave.getWidth() - 10,
+              trebleNotes[eIdx].getNoteHeadEndX() + 9
+            );
+            drawSmuflBreathMark(context, bx, trebleStave.getYForLine(0));
+          }
+        });
+
+        // Authentic Bravura SMuFL Caesura (`//`, U+E4D1) on dramatic full-ensemble pauses
+        if (m.caesuraAtEnd) {
+          const cx = trebleStave.getX() + trebleStave.getWidth() - 14;
+          drawSmuflCaesura(context, cx, trebleStave.getYForLine(0));
+          if (bassStave) {
+            drawSmuflCaesura(context, cx, bassStave.getYForLine(0));
+          }
+        }
+
+        // Crescendo (<) and Decrescendo (>) Hairpins strictly collision-checked against BOTH staves & dynamics
         if (m.hairpin) {
           const hpNotes = m.hairpin.staff === 'treble' ? trebleNotes : bassNotes;
           const firstHp = hpNotes[m.hairpin.startEventIdx];
           const lastHp = hpNotes[m.hairpin.endEventIdx];
           if (firstHp && lastHp && firstHp !== lastHp) {
-            try {
-              const hp = new StaveHairpin(
-                { firstNote: firstHp, lastNote: lastHp },
-                m.hairpin.type === 'cresc' ? StaveHairpin.type.CRESC : StaveHairpin.type.DECRESC
-              );
-              hp.setPosition(
-                m.hairpin.staff === 'treble' ? ModifierPosition.BELOW : ModifierPosition.ABOVE
-              );
-              hp.setRenderOptions({
-                height: 9,
-                yShift: 6,
-                leftShiftPx: m.dynamic ? 24 : 2,
-                rightShiftPx: -2,
-              });
-              hp.setContext(context).draw();
-            } catch {
-              // Ignore rare hairpin geometry edge case
-            }
+            drawSafeHairpin(context, m.hairpin.type, {
+              firstNote: firstHp,
+              lastNote: lastHp,
+              trebleStave,
+              bassStave,
+              allTrebleNotes: [...trebleNotes, ...trebleNotes2],
+              allBassNotes: [...bassNotes, ...bassNotes2],
+              dynamicBox: dynPlacement,
+              isMelodyOnly: isMelodyOnlyScore,
+            });
           }
         }
 
@@ -1209,23 +1343,75 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
           });
         };
         registerNotes(m.treble, trebleNotes, 'treble');
+        if (m.trebleVoice2 && trebleNotes2.length > 0) {
+          registerNotes(m.trebleVoice2, trebleNotes2, 'treble');
+        }
         registerNotes(m.bass, bassNotes, 'bass');
+        if (m.bassVoice2 && bassNotes2.length > 0) {
+          registerNotes(m.bassVoice2, bassNotes2, 'bass');
+        }
         geo.anchors = Array.from(slotMap.values()).sort((a, b) => a.timeMs - b.timeMs);
         geo.glowNotes = glowList;
 
-        // Pitch-matched within-measure ties (split outer curves on chords per Behind Bars p. 67)
+        // Pitch-matched within-measure ties (Gardner Read Ex. 8-4 whole-note & Ex. 18-19 2-voice tie directions)
+        const hasTV2 = Boolean(m.trebleVoice2 && trebleNotes2.length > 0);
+        const hasBV2 = Boolean(m.bassVoice2 && bassNotes2.length > 0);
         m.treble.forEach((ev, i) => {
           if (ev.tieToNext && i + 1 < trebleNotes.length && !m.treble[i + 1].isRest) {
             const { firstIndexes, lastIndexes } = findMatchingTieIndexes(ev, m.treble[i + 1]);
-            drawSmartTies(trebleNotes[i], trebleNotes[i + 1], firstIndexes, lastIndexes);
+            drawSmartEngravedTies(
+              context,
+              trebleNotes[i],
+              trebleNotes[i + 1],
+              firstIndexes,
+              lastIndexes,
+              hasTV2 ? -1 : undefined
+            );
           }
         });
+        if (m.trebleVoice2 && trebleNotes2.length > 0) {
+          m.trebleVoice2.forEach((ev, i) => {
+            if (ev.tieToNext && i + 1 < trebleNotes2.length && !m.trebleVoice2![i + 1].isRest) {
+              const { firstIndexes, lastIndexes } = findMatchingTieIndexes(ev, m.trebleVoice2![i + 1]);
+              drawSmartEngravedTies(
+                context,
+                trebleNotes2[i],
+                trebleNotes2[i + 1],
+                firstIndexes,
+                lastIndexes,
+                1
+              );
+            }
+          });
+        }
         m.bass.forEach((ev, i) => {
           if (ev.tieToNext && i + 1 < bassNotes.length && !m.bass[i + 1].isRest) {
             const { firstIndexes, lastIndexes } = findMatchingTieIndexes(ev, m.bass[i + 1]);
-            drawSmartTies(bassNotes[i], bassNotes[i + 1], firstIndexes, lastIndexes);
+            drawSmartEngravedTies(
+              context,
+              bassNotes[i],
+              bassNotes[i + 1],
+              firstIndexes,
+              lastIndexes,
+              hasBV2 ? -1 : undefined
+            );
           }
         });
+        if (m.bassVoice2 && bassNotes2.length > 0) {
+          m.bassVoice2.forEach((ev, i) => {
+            if (ev.tieToNext && i + 1 < bassNotes2.length && !m.bassVoice2![i + 1].isRest) {
+              const { firstIndexes, lastIndexes } = findMatchingTieIndexes(ev, m.bassVoice2![i + 1]);
+              drawSmartEngravedTies(
+                context,
+                bassNotes2[i],
+                bassNotes2[i + 1],
+                firstIndexes,
+                lastIndexes,
+                1
+              );
+            }
+          });
+        }
       } catch {
         // Fallback if a measure has unusual note density
       }
@@ -1242,22 +1428,28 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
         const firstT = next.m.treble[0];
         if (lastT?.tieToNext && firstT?.tieFromPrev && !firstT.isRest) {
           const { firstIndexes, lastIndexes } = findMatchingTieIndexes(lastT, firstT);
-          drawSmartTies(
+          const hasV2 = cur.trebleNotes2.length > 0 || next.trebleNotes2.length > 0;
+          drawSmartEngravedTies(
+            context,
             cur.trebleNotes[cur.trebleNotes.length - 1],
             next.trebleNotes[0],
             firstIndexes,
-            lastIndexes
+            lastIndexes,
+            hasV2 ? -1 : undefined
           );
         }
         const lastB = cur.m.bass[cur.m.bass.length - 1];
         const firstB = next.m.bass[0];
         if (lastB?.tieToNext && firstB?.tieFromPrev && !firstB.isRest) {
           const { firstIndexes, lastIndexes } = findMatchingTieIndexes(lastB, firstB);
-          drawSmartTies(
+          const hasV2 = cur.bassNotes2.length > 0 || next.bassNotes2.length > 0;
+          drawSmartEngravedTies(
+            context,
             cur.bassNotes[cur.bassNotes.length - 1],
             next.bassNotes[0],
             firstIndexes,
-            lastIndexes
+            lastIndexes,
+            hasV2 ? -1 : undefined
           );
         }
       } catch {
@@ -1283,13 +1475,16 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
 
     const collectedGlissLabels: GlissandoLabel[] = [];
 
-    // Continuous 8va (Treble) and 8vb (Bass) octave-shift TextBrackets across consecutive bars
+    // Continuous 8va (Treble) and 8vb (Bass) octave-shift TextBrackets across consecutive bars,
+    // dynamically lifted above highest stem/articulation (8va) or dropped below lowest note/stem (8vb)!
     const drawOctaveBrackets = (staff: 'treble' | 'bass') => {
       let runStartNote: StaveNote | null = null;
       let runEndNote: StaveNote | null = null;
+      let runStave: Stave | null = null;
+      let runNotes: StaveNote[] = [];
 
       const flushBracket = () => {
-        if (!runStartNote || !runEndNote) return;
+        if (!runStartNote || !runEndNote || !runStave) return;
         try {
           const bracket = new TextBracket({
             start: runStartNote,
@@ -1300,22 +1495,37 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
               staff === 'treble' ? TextBracket.Position.TOP : TextBracket.Position.BOTTOM,
           });
           bracket.setDashed(true, [4, 4]);
-          bracket.setLine(staff === 'treble' ? 2 : 1);
+          const safeY = computeSafeOctaveBracketBaselineY(
+            runNotes,
+            runStave,
+            staff === 'treble' ? 'top' : 'bottom',
+            staff === 'treble'
+              ? { minY: isMelodyOnlyScore ? 138 : 48, maxY: isMelodyOnlyScore ? 168 : 96 }
+              : { minY: 302, maxY: 332 }
+          );
+          bracket.setLayoutBaseline(safeY);
           bracket.setContext(context).draw();
         } catch {
           // Ignore bracket edge case
         }
         runStartNote = null;
         runEndNote = null;
+        runStave = null;
+        runNotes = [];
       };
 
       for (let i = 0; i < prepared.length; i++) {
         const p = prepared[i];
+        const st = renderedStaves[i];
         const active =
-          staff === 'treble' ? p.m.trebleOctaveShift === 1 : p.m.bassOctaveShift === -1;
-        if (active) {
+          staff === 'treble'
+            ? p.m.trebleOctaveShift === 1
+            : !isMelodyOnlyScore && p.m.bassOctaveShift === -1;
+        if (active && st) {
           const notes = staff === 'treble' ? p.trebleNotes : p.bassNotes;
+          const notes2 = staff === 'treble' ? p.trebleNotes2 : p.bassNotes2;
           const evs = staff === 'treble' ? p.m.treble : p.m.bass;
+          const staveObj = staff === 'treble' ? st.treble : st.bass;
           const firstNonRestIdx = evs.findIndex((e) => !e.isRest);
           let lastNonRestIdx = -1;
           for (let k = evs.length - 1; k >= 0; k--) {
@@ -1324,9 +1534,13 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
               break;
             }
           }
-          if (firstNonRestIdx >= 0 && lastNonRestIdx >= 0) {
-            if (!runStartNote) runStartNote = notes[firstNonRestIdx];
+          if (firstNonRestIdx >= 0 && lastNonRestIdx >= 0 && staveObj) {
+            if (!runStartNote) {
+              runStartNote = notes[firstNonRestIdx];
+              runStave = staveObj;
+            }
             runEndNote = notes[lastNonRestIdx];
+            runNotes.push(...notes, ...notes2);
           }
         } else {
           flushBracket();
@@ -1392,7 +1606,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
         const topX = midX + nx * 9.5;
         const topY = midY + ny * 9.5;
         const nearBarNumber = geos.some(
-          (g) => Math.abs(topX - (g.x + 8)) < 26 && topY >= 60 && topY <= 92
+          (g) => Math.abs(topX - (g.x + 8)) < 26 && topY >= 90 && topY <= 122
         );
         const side = nearBarNumber ? -1 : 1;
         collectedGlissLabels.push({
@@ -1403,17 +1617,17 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
       }
     }
 
-    // Map real MIDI CC64 sustain pedal events to crisp engraving X coordinates below Bass staff
-    const collectedPedals: PedalMark[] = [];
-    if (song.pedalEvents && song.pedalEvents.length > 0 && geos.length > 0) {
-      const timeToX = (tMs: number): number | null => {
+    // Map real MIDI CC64 sustain pedal events into VexFlow logical X spans for authentic Bravura Ped. + Mixed Bracket engraving
+    const logicalPedals: LogicalPedalSpan[] = [];
+    if (!isMelodyOnlyScore && song.pedalEvents && song.pedalEvents.length > 0 && geos.length > 0) {
+      const timeToLogicalX = (tMs: number): number | null => {
         for (let i = 0; i < geos.length; i++) {
           const g = geos[i];
           if (tMs >= g.startTimeMs && tMs <= g.endTimeMs) {
             const nextStart =
               i + 1 < geos.length ? geos[i + 1].noteStartX : g.x + g.width - 14;
             const ratio = (tMs - g.startTimeMs) / Math.max(1, g.endTimeMs - g.startTimeMs);
-            return g.noteStartX + ratio * Math.max(16, nextStart - g.noteStartX);
+            return (g.noteStartX + ratio * Math.max(16, nextStart - g.noteStartX)) / SCALE;
           }
         }
         return null;
@@ -1421,17 +1635,16 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
       let lastPressX = -999;
       for (const pe of song.pedalEvents) {
         if (pe.endTimeMs - pe.startTimeMs < 240) continue;
-        const px = timeToX(pe.startTimeMs);
-        const rx = timeToX(pe.endTimeMs);
-        if (px !== null && rx !== null && rx - px >= 32 && px - lastPressX >= 36) {
-          // If the previous release ✻ would collide with this new Ped. (< 28px), omit the colliding ✻ (Behind Bars p. 338)
-          const prevMark = collectedPedals[collectedPedals.length - 1];
-          if (prevMark?.releaseX !== undefined && px - prevMark.releaseX < 28) {
-            prevMark.releaseX = undefined;
-          }
-          collectedPedals.push({ pressX: px, releaseX: rx });
+        const px = timeToLogicalX(pe.startTimeMs);
+        const rx = timeToLogicalX(pe.endTimeMs);
+        if (px !== null && rx !== null && rx - px >= 24 && px - lastPressX >= 28) {
+          logicalPedals.push({ pressX: px, releaseX: rx });
           lastPressX = px;
         }
+      }
+      if (logicalPedals.length > 0) {
+        // Seated cleanly at y=358 inside SYSTEM_HEIGHT=384 (26px clear bottom margin, 26px below 8vb max=332!)
+        drawSmuflPedalBrackets(context, logicalPedals, 358);
       }
     }
 
@@ -1450,8 +1663,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
       }
     }
 
-    // Inject gliss. labels & Ped. / ✻ marks directly into VexFlow's single <svg>
-    // (eliminates 2 giant 30,000px overlapping overlay SVGs and hundreds of React DOM nodes!)
+    // Inject gliss. labels & instant-toggleable Roman Numeral annotations directly into VexFlow's single <svg>
     const mainSvg = el.querySelector('svg');
     if (mainSvg) {
       if (collectedGlissLabels.length > 0) {
@@ -1481,35 +1693,112 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
         mainSvg.appendChild(glissGroup);
       }
 
-      if (collectedPedals.length > 0) {
-        const pedalGroup = document.createElementNS(SVG_NS, 'g');
-        pedalGroup.setAttribute('class', 'vf-pedal-marks');
-        for (const pm of collectedPedals) {
-          const pText = document.createElementNS(SVG_NS, 'text');
-          pText.setAttribute('x', pm.pressX.toFixed(1));
-          pText.setAttribute('y', '358');
-          pText.setAttribute('text-anchor', 'middle');
-          pText.setAttribute('font-size', '13.5');
-          pText.setAttribute('font-style', 'italic');
-          pText.setAttribute('font-weight', '700');
-          pText.setAttribute('font-family', 'Georgia, "Times New Roman", serif');
-          pText.setAttribute('fill', '#27272a');
-          pText.textContent = 'Ped.';
-          pedalGroup.appendChild(pText);
+      if (collectedRomans.length > 0) {
+        const romanGroup = document.createElementNS(SVG_NS, 'g');
+        romanGroup.setAttribute('class', 'vf-roman-numerals');
+        romanGroup.setAttribute('style', showRomanNumeralsRef.current ? '' : 'display:none');
 
-          if (pm.releaseX !== undefined) {
-            const rText = document.createElementNS(SVG_NS, 'text');
-            rText.setAttribute('x', pm.releaseX.toFixed(1));
-            rText.setAttribute('y', '359');
-            rText.setAttribute('text-anchor', 'middle');
-            rText.setAttribute('font-size', '14');
-            rText.setAttribute('font-family', 'Georgia, "Times New Roman", serif');
-            rText.setAttribute('fill', '#27272a');
-            rText.textContent = '✻';
-            pedalGroup.appendChild(rText);
+        const fontSizeMain = 14.5 * SCALE;
+        const fontSizeExt = 11.5 * SCALE;
+        const pillH = 22 * SCALE;
+        const padX = 8 * SCALE;
+        let lastRomanRightX = -Infinity;
+
+        const measureTextW = (txt: string, font: string) => {
+          if (!txt) return 0;
+          if (chordMeasureCtx) {
+            chordMeasureCtx.font = font;
+            return chordMeasureCtx.measureText(txt).width;
           }
+          return txt.length * (8.5 * SCALE);
+        };
+
+        for (const rm of collectedRomans) {
+          // Split e.g. "♭VIImaj9/II" or "IV6/4" into base numeral + extension + slash bass
+          const parts = /^([♯♭]?[ivIV]+)(.*)$/.exec(rm.text);
+          const basePart = parts ? parts[1] : rm.text;
+          const restPart = parts ? parts[2] : '';
+          const slashIdx = restPart.indexOf('/');
+          const isSixFour = restPart === '6/4';
+          const extPart = isSixFour
+            ? restPart
+            : slashIdx >= 0
+              ? restPart.slice(0, slashIdx)
+              : restPart;
+          const bassPart = !isSixFour && slashIdx >= 0 ? restPart.slice(slashIdx) : '';
+
+          const baseW = measureTextW(
+            basePart,
+            `700 ${fontSizeMain.toFixed(1)}px Georgia, "Times New Roman", serif`
+          );
+          const extW = measureTextW(
+            extPart,
+            `600 ${fontSizeExt.toFixed(1)}px Inter, system-ui, sans-serif`
+          );
+          const bassW = measureTextW(
+            bassPart,
+            `600 ${fontSizeExt.toFixed(1)}px Georgia, "Times New Roman", serif`
+          );
+          const gapExt = extPart ? 1.5 * SCALE : 0;
+          const gapBass = bassPart ? 1.5 * SCALE : 0;
+          const estW = Math.ceil(baseW + extW + bassW + gapExt + gapBass + padX * 2);
+
+          const pillX = Math.max(rm.x - 2 * SCALE, lastRomanRightX + 8 * SCALE);
+          const pillY = rm.y - 16 * SCALE;
+          lastRomanRightX = pillX + estW;
+
+          const rect = document.createElementNS(SVG_NS, 'rect');
+          rect.setAttribute('x', pillX.toFixed(1));
+          rect.setAttribute('y', pillY.toFixed(1));
+          rect.setAttribute('width', estW.toFixed(1));
+          rect.setAttribute('height', pillH.toFixed(1));
+          rect.setAttribute('rx', (5 * SCALE).toFixed(1));
+          rect.setAttribute('fill', '#FDF7ED');
+          rect.setAttribute('stroke', '#E2C9A6');
+          rect.setAttribute('stroke-width', '1');
+          romanGroup.appendChild(rect);
+
+          const t = document.createElementNS(SVG_NS, 'text');
+          t.setAttribute('x', (pillX + padX).toFixed(1));
+          t.setAttribute('y', (pillY + 15.5 * SCALE).toFixed(1));
+          t.setAttribute('font-size', fontSizeMain.toFixed(1));
+          t.setAttribute('font-weight', '700');
+          t.setAttribute('font-family', 'Georgia, "Times New Roman", serif');
+          t.setAttribute('fill', '#78350F');
+
+          const spanBase = document.createElementNS(SVG_NS, 'tspan');
+          spanBase.textContent = basePart;
+          t.appendChild(spanBase);
+
+          if (extPart) {
+            const spanExt = document.createElementNS(SVG_NS, 'tspan');
+            spanExt.setAttribute('font-family', 'Inter, system-ui, sans-serif');
+            spanExt.setAttribute('font-size', fontSizeExt.toFixed(1));
+            spanExt.setAttribute('font-weight', '600');
+            spanExt.setAttribute('dx', (1.2 * SCALE).toFixed(1));
+            spanExt.setAttribute('dy', (-2.2 * SCALE).toFixed(1));
+            spanExt.setAttribute('fill', '#9A5B13');
+            spanExt.textContent = extPart;
+            t.appendChild(spanExt);
+          }
+
+          if (bassPart) {
+            const spanBass = document.createElementNS(SVG_NS, 'tspan');
+            spanBass.setAttribute('font-family', 'Georgia, "Times New Roman", serif');
+            spanBass.setAttribute('font-size', fontSizeExt.toFixed(1));
+            spanBass.setAttribute('font-weight', '600');
+            spanBass.setAttribute('dx', (1.2 * SCALE).toFixed(1));
+            if (extPart) {
+              spanBass.setAttribute('dy', (2.2 * SCALE).toFixed(1));
+            }
+            spanBass.setAttribute('fill', '#57534E');
+            spanBass.textContent = bassPart;
+            t.appendChild(spanBass);
+          }
+
+          romanGroup.appendChild(t);
         }
-        mainSvg.appendChild(pedalGroup);
+        mainSvg.appendChild(romanGroup);
       }
     }
 
@@ -1517,6 +1806,14 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
     setNoteLabels(collectedLabels);
     setScoreWidth(scaledWidth);
   }, [song, measures, detectedKey]);
+
+  // Toggle Roman Numeral chord analysis SVG group in 0ms without re-rendering VexFlow
+  useEffect(() => {
+    const romanGroup = containerRef.current?.querySelector('.vf-roman-numerals') as SVGGElement | null;
+    if (romanGroup) {
+      romanGroup.style.display = showRomanNumerals ? '' : 'none';
+    }
+  }, [showRomanNumerals]);
 
   const currentTimeRef = useRef(currentTimeMs);
   currentTimeRef.current = currentTimeMs;
@@ -1767,7 +2064,7 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
 
   if (!song) return null;
 
-  const topPos = 'top-[54px]';
+  const topPos = 'top-[56px]';
   const leftPos = 'left-0';
   const rightPos = rightOccupied ? 'right-0 lg:right-[348px]' : 'right-0';
 
@@ -2263,6 +2560,101 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
               <span>Notes</span>
             </button>
           )}
+
+          {song && measures.length > 0 && detectedKey && (
+            <button
+              type="button"
+              onClick={() => setShowRomanNumerals((v) => !v)}
+              className={`hidden h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition lg:flex ${
+                showRomanNumerals
+                  ? 'bg-[#D8A35D]/18 text-[#E8BC7E] ring-1 ring-inset ring-[#D8A35D]/40'
+                  : 'text-[#B8B5AE] hover:bg-white/[0.06] hover:text-[#F4F1EA]'
+              }`}
+              title="Show Roman Numeral harmonic chord analysis (I, vi, IV, V7)"
+            >
+              <span>Roman</span>
+            </button>
+          )}
+
+          {song && measures.length > 0 && (
+            <div ref={exportMenuRef} className="relative hidden lg:block">
+              <button
+                type="button"
+                onClick={() => setExportMenuOpen((v) => !v)}
+                className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition ${
+                  exportMenuOpen
+                    ? 'bg-white/[0.11] text-[#F4F1EA]'
+                    : 'text-[#B8B5AE] hover:bg-white/[0.06] hover:text-[#F4F1EA]'
+                }`}
+                title="Export MusicXML or Print A4 PDF score"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export</span>
+              </button>
+
+              {exportMenuOpen && (
+                <div className="animate-slide-down absolute left-0 top-[38px] z-50 w-60 rounded-xl border border-white/[0.10] bg-[#121216]/98 p-1.5 shadow-[0_20px_56px_rgba(0,0,0,0.85)] backdrop-blur-2xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      downloadMusicXml(song, measures, detectedKey);
+                    }}
+                    className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition hover:bg-white/[0.07]"
+                  >
+                    <FileCode2 className="mt-0.5 h-4 w-4 shrink-0 text-[#D8A35D]" />
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium text-[#F4F1EA]">
+                        Export MusicXML (.musicxml)
+                      </div>
+                      <div className="text-[11.5px] text-[#8A8883]">
+                        MuseScore · Dorico · ForScore
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      printEngravedScorePdf(song, measures, detectedKey, { showRomanNumerals });
+                    }}
+                    className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition hover:bg-white/[0.07]"
+                  >
+                    <Printer className="mt-0.5 h-4 w-4 shrink-0 text-[#C8C5BE]" />
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium text-[#F4F1EA]">
+                        Print / Save PDF (A4)
+                      </div>
+                      <div className="text-[11.5px] text-[#8A8883]">
+                        Engraved multi-line sheet score
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {onToggleKeyboardPlay && (
+            <button
+              type="button"
+              onClick={onToggleKeyboardPlay}
+              aria-pressed={keyboardPlayEnabled}
+              className={`hidden h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition lg:flex ${
+                keyboardPlayEnabled
+                  ? 'bg-[#D8A35D]/18 text-[#E8BC7E] ring-1 ring-inset ring-[#D8A35D]/40'
+                  : 'text-[#B8B5AE] hover:bg-white/[0.06] hover:text-[#F4F1EA]'
+              }`}
+              title={
+                keyboardPlayEnabled
+                  ? `Computer Keyboard: ON (Z–M, Q–P, Space = Sustain, [ / ] = Octave ${keyboardOctaveShift >= 0 ? `+${keyboardOctaveShift}` : keyboardOctaveShift})`
+                  : 'Toggle computer keyboard piano input'
+              }
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+              <span>Keyboard</span>
+            </button>
+          )}
         </div>
 
         {/* Center: Tactile Hardware Transport Deck (YouTube Left of Play/Pause — Zero Dots) */}
@@ -2304,20 +2696,6 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
               )}
               <span>{isPlaying ? 'Pause' : 'Play'}</span>
             </button>
-
-            {onStop && (
-              <button
-                type="button"
-                onClick={() => {
-                  warpToPlayhead();
-                  onStop();
-                }}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-[#A8A59E] transition hover:bg-white/[0.06] hover:text-[#F4F1EA]"
-                title="Reset to start"
-              >
-                <RotateCcw className="h-4 w-4" />
-              </button>
-            )}
           </div>
         )}
 
@@ -2386,6 +2764,31 @@ export const SheetMusicPanel: React.FC<SheetMusicPanelProps> = React.memo(({
                   title="Next measure"
                 >
                   <ChevronRight className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    warpToPlayhead();
+                    const loopStartM = loopEnabled ? measures[loopStartBar - 1] : undefined;
+                    if (loopStartM) {
+                      onSeek(loopStartM.startTimeMs + 2);
+                    } else {
+                      onSeek(0);
+                    }
+                  }}
+                  className={`ml-0.5 flex h-7 w-7 items-center justify-center rounded-md transition ${
+                    loopEnabled
+                      ? 'text-[#E8BC7E] hover:bg-[#D8A35D]/15 hover:text-[#FAF0DF]'
+                      : 'text-[#A8A59E] hover:bg-white/[0.06] hover:text-[#F4F1EA]'
+                  }`}
+                  title={
+                    loopEnabled
+                      ? `Restart to loop start (m. ${loopStartBar})`
+                      : 'Restart to beginning (m. 1)'
+                  }
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
                 </button>
               </div>
 

@@ -19,7 +19,9 @@ export type QuantizedDuration =
   | '8'
   | '16d'
   | '16'
-  | '32';
+  | '32d'
+  | '32'
+  | '64';
 
 export interface QuantizedGraceNote {
   keys: string[];
@@ -66,6 +68,8 @@ export interface QuantizedNotationEvent {
   ornament?: QuantizedOrnamentType;
   ornamentAccidental?: '#' | 'b' | 'n';
   tremolo?: 1 | 2 | 3;
+  tremoloPairId?: number;
+  tremoloPairRole?: 'start' | 'end';
   arpeggio?: 'up' | 'down';
   graceNotes?: QuantizedGraceNote[];
   tuplet?: QuantizedTupletInfo;
@@ -73,6 +77,9 @@ export interface QuantizedNotationEvent {
   glissStartKey?: string;
   glissEndId?: number;
   glissEndKey?: string;
+  slurStartId?: number;
+  slurEndId?: number;
+  breathMark?: boolean; // SMuFL breathMarkComma (U+E4CE) at phrase release (especially Vocal Melody)
 }
 
 export interface MeasureChord {
@@ -85,7 +92,10 @@ export interface QuantizedMeasure {
   startTimeMs: number;
   endTimeMs: number;
   treble: QuantizedNotationEvent[];
+  trebleVoice2?: QuantizedNotationEvent[]; // Optional Voice 2 (stem-down inner accompaniment under sustained melody)
   bass: QuantizedNotationEvent[];
+  bassVoice2?: QuantizedNotationEvent[]; // Optional Voice 2 (stem-down sustained bass anchor under moving tenor)
+  trebleClef?: 'treble' | 'treble_8vb'; // Tenor G-clef 8vb (U+E052) for male vocal melody lead sheets
   bassClef?: 'bass' | 'treble';
   trebleOctaveShift?: 1 | 0; // 1 = 8va (displayed 1 octave lower)
   bassOctaveShift?: -1 | 0; // -1 = 8vb (displayed 1 octave higher)
@@ -93,6 +103,8 @@ export interface QuantizedMeasure {
   chordLabel?: string;
   chords?: MeasureChord[];
   dynamic?: string;
+  caesuraAtEnd?: boolean; // SMuFL caesura `//` (U+E4D1) on dramatic full-ensemble pause before entrance
+  sectionBarline?: 'double'; // SMuFL barlineDouble `‖` (U+E031) on major structural section transition
 }
 
 const VEX_SHARP_NAMES = ['c', 'c#', 'd', 'd#', 'e', 'f', 'f#', 'g', 'g#', 'a', 'a#', 'b'];
@@ -136,6 +148,8 @@ const KEY_SPELLING_TABLES: Record<string, string[]> = {
   Bbm: ['c', 'db', 'd', 'eb', 'e', 'f', 'gb', 'g', 'ab', 'a', 'bb', 'b'],
   Ebm: ['c', 'db', 'd', 'eb', 'e', 'f', 'gb', 'g', 'ab', 'a', 'bb', 'cb'],
   Abm: ['c', 'db', 'd', 'eb', 'fb', 'f', 'gb', 'g', 'ab', 'a', 'bb', 'cb'],
+  Dbm: ['c', 'db', 'd', 'eb', 'fb', 'f', 'gb', 'g', 'ab', 'bbb', 'bb', 'cb'],
+  Gbm: ['c', 'db', 'ebb', 'eb', 'fb', 'f', 'gb', 'g', 'ab', 'bbb', 'bb', 'cb'],
 };
 
 export function midiToVexKey(
@@ -149,10 +163,12 @@ export function midiToVexKey(
     (preferFlats ? VEX_FLAT_NAMES : VEX_SHARP_NAMES);
   const name = table[pc];
 
-  // Adjust octave cleanly for enharmonic B# (sounds as C of next octave) and Cb (sounds as B of prev octave)
+  // Adjust octave cleanly for enharmonic B#/B## (sounds in next octave) and Cb/Cbb (sounds in prev octave)
   let octave = Math.floor(midiNote / 12) - 1;
   if (name === 'b#' && pc === 0) octave -= 1;
+  if (name === 'b##' && pc === 1) octave -= 1;
   if (name === 'cb' && pc === 11) octave += 1;
+  if (name === 'cbb' && pc === 10) octave += 1;
 
   const accidental = name.length > 1 ? name.slice(1) : null;
   return {
@@ -510,6 +526,8 @@ interface AnnotatedMidiNote extends ParsedMidiNote {
   ornament?: QuantizedOrnamentType;
   ornamentAccidental?: '#' | 'b' | 'n';
   tremolo?: 1 | 2 | 3;
+  tremoloPairId?: number;
+  tremoloPairRole?: 'start' | 'end';
   graceNotes?: number[];
   glissStartId?: number;
   glissEndId?: number;
@@ -606,6 +624,8 @@ function preprocessOrnaments(
       ornament?: QuantizedOrnamentType;
       ornamentAccidental?: '#' | 'b' | 'n';
       tremolo?: 1 | 2 | 3;
+      tremoloPairId?: number;
+      tremoloPairRole?: 'start' | 'end';
       pitchOverride?: number;
       startOverrideMs?: number;
       startBeatOverride?: number;
@@ -885,39 +905,484 @@ function preprocessOrnaments(
     }
   }
 
-  // Pass 0D: Detect Single-Note Tremolos (`///` — >= 4 rapid same-pitch attacks <= 92ms apart)
-  for (let i = 0; i < sorted.length; i++) {
-    if (claimedOrnament.has(i) || suppressed.has(i)) continue;
-    const base = sorted[i];
-    const tremIdxs = [i];
-    let last = base;
-    for (let j = i + 1; j < sorted.length && tremIdxs.length < 32; j++) {
-      if (claimedOrnament.has(j) || suppressed.has(j)) continue;
-      const cur = sorted[j];
-      const dt = cur.startTimeMs - last.startTimeMs;
-      if (dt > 92) break;
-      if (cur.note !== base.note) continue;
-      if (dt < 16) continue;
-      tremIdxs.push(j);
-      last = cur;
-    }
-    if (tremIdxs.length >= 4) {
-      const totalSpanMs = last.startTimeMs - base.startTimeMs;
-      const avgDt = totalSpanMs / (tremIdxs.length - 1);
-      if (avgDt <= Math.min(86, quarterMs / 6) && totalSpanMs >= 135) {
-        const fullDurMs = Math.max(180, last.startTimeMs + last.durationMs - base.startTimeMs);
-        ornamentAt.set(tremIdxs[0], {
-          tremolo: 3,
-          pitchOverride: base.note,
-          startOverrideMs: base.startTimeMs,
-          startBeatOverride: base.startBeat,
-          durationOverrideMs: fullDurMs,
-          durationBeatOverride: base.durationBeats !== undefined ? fullDurMs / quarterMs : undefined,
+  // Build same-hand attack slices (grouping simultaneous chord notes <= 36ms) for accurate Tremolo detection
+  // so repeated chords/octaves AND alternating 2-note/chord fingered tremolos are recognized cleanly
+  // WITHOUT ever swallowing moving ostinato/alberti lines into fake single-note tremolos!
+  interface TremSlice {
+    noteIdxs: number[];
+    pitches: number[];
+    startMs: number;
+    endMs: number;
+    startBeat: number;
+    hasBeatGrid: boolean;
+    maxVel: number;
+  }
+
+  const buildHandTremSlices = (hand: 'rh' | 'lh'): TremSlice[] => {
+    const slices: TremSlice[] = [];
+    for (let i = 0; i < sorted.length; i++) {
+      if (claimedOrnament.has(i) || suppressed.has(i)) continue;
+      const n = sorted[i];
+      if (handOf(n) !== hand) continue;
+      const nBeat = n.startBeat !== undefined ? n.startBeat : n.startTimeMs / quarterMs;
+      const nEnd = n.startTimeMs + Math.min(n.durationMs, quarterMs * 0.5);
+      const prev = slices[slices.length - 1];
+      if (prev && n.startTimeMs - prev.startMs <= 36) {
+        prev.noteIdxs.push(i);
+        if (!prev.pitches.includes(n.note)) {
+          prev.pitches.push(n.note);
+          prev.pitches.sort((a, b) => a - b);
+        }
+        if (nEnd > prev.endMs) prev.endMs = nEnd;
+        if (n.velocity > prev.maxVel) prev.maxVel = n.velocity;
+      } else {
+        slices.push({
+          noteIdxs: [i],
+          pitches: [n.note],
+          startMs: n.startTimeMs,
+          endMs: nEnd,
+          startBeat: nBeat,
+          hasBeatGrid: n.startBeat !== undefined,
+          maxVel: n.velocity,
         });
-        claimedOrnament.add(tremIdxs[0]);
-        for (let k = 1; k < tremIdxs.length; k++) {
-          suppressed.add(tremIdxs[k]);
-          claimedOrnament.add(tremIdxs[k]);
+      }
+    }
+    return slices;
+  };
+
+  const slicePitchesMatch = (a: number[], b: number[]): boolean => {
+    if (a.length === 1 && b.length === 1) return a[0] === b[0];
+    const setB = new Set(b);
+    let shared = 0;
+    for (const p of a) if (setB.has(p)) shared++;
+    const union = a.length + b.length - shared;
+    if (shared === union) return true;
+    // Live piano/AI tolerance: allow 1 dropped inner tone on a rapid 3+ note repeated chord/octave
+    return union >= 2 && shared >= union - 1 && shared / union >= 0.66;
+  };
+
+  const snapTremoloBeatSpan = (
+    rawStartB: number,
+    rawEndB: number,
+    prevNeighborBeat: number,
+    nextNeighborBeat: number
+  ): { startB: number; endB: number } => {
+    // Snap cleanly to 8th-note (0.5 beat) boundaries when safe so pairs & stem tremolos align to real beats
+    let startB = Math.round(rawStartB * 2) / 2;
+    let endB = Math.round(rawEndB * 2) / 2;
+    if (startB <= prevNeighborBeat + 0.08) {
+      startB = Math.ceil((prevNeighborBeat + 0.125) * 2) / 2;
+    }
+    if (endB >= nextNeighborBeat - 0.08) {
+      endB = Math.floor((nextNeighborBeat - 0.125) * 2) / 2;
+    }
+    if (endB <= startB) {
+      startB = Math.round(rawStartB * 4) / 4;
+      endB = Math.round(rawEndB * 4) / 4;
+    }
+    return { startB, endB };
+  };
+
+  const partitionByMeasure = (
+    startB: number,
+    endB: number
+  ): { barStart: number; segStart: number; segEnd: number }[] => {
+    const out: { barStart: number; segStart: number; segEnd: number }[] = [];
+    const barLen = Math.max(1, beatsPerMeasure);
+    let cur = startB;
+    while (cur < endB - 1e-4) {
+      const barIdx = Math.floor((cur + 1e-4) / barLen);
+      const barStart = barIdx * barLen;
+      const barEnd = (barIdx + 1) * barLen;
+      const segEnd = Math.min(endB, barEnd);
+      if (segEnd - cur > 1e-4) {
+        out.push({ barStart, segStart: cur, segEnd });
+      }
+      cur = segEnd;
+    }
+    return out;
+  };
+
+  // Pass 0D-Alt: Detect Two-Note / Octave / Chord Alternating Fingered Tremolos (`//` 16th & `///` 32nd/unmeasured)
+  // Measure-aligned emission guarantees every (start, end) pair stays strictly inside the same bar with clean durations
+  // (`h + h`, `q + q`, or `8 + 8` for 1-beat `///`) — zero broken barlines and zero illegal 16th-note tremolo slashes!
+  let nextTremoloPairId = 1;
+  const maxAltGapMs = Math.min(185, quarterMs * 0.35);
+  const fastAltAvgLimit = Math.min(102, quarterMs / 4.7);
+  const measuredAltAvgLimit = Math.min(168, quarterMs * 0.31);
+
+  for (const hand of ['rh', 'lh'] as const) {
+    const slices = buildHandTremSlices(hand);
+    const usedSlice = new Set<number>();
+
+    for (let s = 0; s + 1 < slices.length; s++) {
+      if (usedSlice.has(s) || usedSlice.has(s + 1)) continue;
+      const sA = slices[s];
+      const sB = slices[s + 1];
+      const dt0 = sB.startMs - sA.startMs;
+      if (dt0 > maxAltGapMs || dt0 < 20) continue;
+      if (slicePitchesMatch(sA.pitches, sB.pitches)) continue;
+
+      const loDiff = Math.abs(sA.pitches[0] - sB.pitches[0]);
+      const hiDiff = Math.abs(
+        sA.pitches[sA.pitches.length - 1] - sB.pitches[sB.pitches.length - 1]
+      );
+      const spanInterval = Math.max(loDiff, hiDiff);
+      // 1-2 semitones is a Trill (handled by Pass 0A); fingered tremolo covers 3rds through 10ths+ (3..19st)
+      if (spanInterval < 3 || spanInterval > 19) continue;
+
+      let canonA = [...sA.pitches];
+      let canonB = [...sB.pitches];
+      const runSlices: number[] = [s, s + 1];
+      const ghostSlices: number[] = [];
+      const altDts: number[] = [dt0];
+      let lastSIdx = s + 1;
+      let expectA = true;
+      let velSum = sA.maxVel + sB.maxVel;
+
+      for (let j = s + 2; j < slices.length && runSlices.length < 64; j++) {
+        if (usedSlice.has(j)) break;
+        const cur = slices[j];
+        const dt = cur.startMs - slices[lastSIdx].startMs;
+        if (dt > maxAltGapMs) break;
+        if (dt < 18) continue;
+        const target = expectA ? canonA : canonB;
+        if (slicePitchesMatch(target, cur.pitches)) {
+          runSlices.push(j);
+          altDts.push(dt);
+          velSum += cur.maxVel;
+          if (cur.pitches.length > target.length) {
+            if (expectA) canonA = [...cur.pitches];
+            else canonB = [...cur.pitches];
+          }
+          lastSIdx = j;
+          expectA = !expectA;
+        } else {
+          // Tolerate at most 1 isolated soft crosstalk ghost if the immediately following slice resumes alternation
+          const avgVel = velSum / runSlices.length;
+          const nextS = slices[j + 1];
+          if (
+            cur.pitches.length === 1 &&
+            cur.maxVel <= avgVel - 16 &&
+            nextS &&
+            !usedSlice.has(j + 1) &&
+            nextS.startMs - slices[lastSIdx].startMs <= maxAltGapMs * 1.35 &&
+            slicePitchesMatch(target, nextS.pitches)
+          ) {
+            ghostSlices.push(j);
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (runSlices.length < 6) continue;
+      const firstSl = slices[runSlices[0]];
+      const lastSl = slices[runSlices[runSlices.length - 1]];
+      const totalSpanMs = lastSl.startMs - firstSl.startMs;
+      const avgDt = altDts.reduce((a, b) => a + b, 0) / altDts.length;
+      const variance =
+        altDts.reduce((acc, d) => acc + (d - avgDt) * (d - avgDt), 0) / Math.max(1, altDts.length);
+      const cv = Math.sqrt(variance) / Math.max(1, avgDt);
+
+      let slashes: 2 | 3 | null = null;
+      if (runSlices.length >= 6 && avgDt <= fastAltAvgLimit && totalSpanMs >= 240) {
+        slashes = 3;
+      } else if (
+        runSlices.length >= 8 &&
+        avgDt <= measuredAltAvgLimit &&
+        totalSpanMs >= quarterMs * 1.4 &&
+        cv <= 0.28
+      ) {
+        slashes = 2;
+      }
+      if (!slashes) continue;
+
+      const rawStartB = firstSl.startBeat;
+      const rawEndB = lastSl.startBeat + avgDt / quarterMs;
+      const prevNeighborBeat = runSlices[0] > 0 ? slices[runSlices[0] - 1].startBeat : -Infinity;
+      const nextAfterIdx = runSlices[runSlices.length - 1] + 1;
+      const nextNeighborBeat =
+        nextAfterIdx < slices.length ? slices[nextAfterIdx].startBeat : Infinity;
+      const { startB, endB } = snapTremoloBeatSpan(
+        rawStartB,
+        rawEndB,
+        prevNeighborBeat,
+        nextNeighborBeat
+      );
+
+      const minPairBeats = slashes === 3 ? 1.0 : 2.0;
+      const measureSegs = partitionByMeasure(startB, endB);
+
+      // Build clean symmetric pairs strictly within each measure (never crossing barlines or invisible half-bar)
+      interface PlannedPair {
+        pairStartB: number;
+        halfDurB: number;
+      }
+      const plannedPairs: PlannedPair[] = [];
+      for (const seg of measureSegs) {
+        let curB = seg.segStart;
+        const barLen = Math.max(1, beatsPerMeasure);
+        const halfBarB = seg.barStart + barLen / 2;
+        while (seg.segEnd - curB >= minPairBeats - 1e-4) {
+          const rem = seg.segEnd - curB;
+          const relInBar = curB - seg.barStart;
+          if (Math.abs(relInBar) < 1e-3 && rem >= barLen - 1e-3 && barLen >= 3.9 && barLen <= 4.1) {
+            // Iconic full-bar 4/4 fingered tremolo: h <-> h
+            plannedPairs.push({ pairStartB: curB, halfDurB: 2.0 });
+            curB += 4.0;
+          } else if (rem >= 2.0 - 1e-3) {
+            // Clean 2-beat fingered tremolo pair: q <-> q
+            // If starting on an odd half-beat (e.g. 0.5 or 2.5) with room, still keep clean 1.0+1.0 or trim 0.5
+            const crossesHalf =
+              curB < halfBarB - 1e-3 && curB + 2.0 > halfBarB + 1e-3 && Math.abs(curB + 1.0 - halfBarB) > 1e-3;
+            if (crossesHalf && slashes === 3 && halfBarB - curB >= 1.0 - 1e-3) {
+              plannedPairs.push({ pairStartB: curB, halfDurB: 0.5 });
+              curB += 1.0;
+            } else {
+              plannedPairs.push({ pairStartB: curB, halfDurB: 1.0 });
+              curB += 2.0;
+            }
+          } else if (slashes === 3 && rem >= 1.0 - 1e-3) {
+            // Clean 1-beat 32nd-note fingered tremolo pair: 8 <-> 8
+            plannedPairs.push({ pairStartB: curB, halfDurB: 0.5 });
+            curB += 1.0;
+          } else {
+            break;
+          }
+        }
+      }
+
+      if (plannedPairs.length === 0) continue;
+
+      // Only suppress strokes actually covered by emitted pairs (never erase an uncovered downbeat in an adjacent bar!)
+      const coveredBars = new Set<number>(
+        plannedPairs.map((p) => Math.floor((p.pairStartB + 1e-4) / Math.max(1, beatsPerMeasure)))
+      );
+      const emittedMinB = plannedPairs[0].pairStartB;
+      const lastPair = plannedPairs[plannedPairs.length - 1];
+      const emittedMaxB = lastPair.pairStartB + lastPair.halfDurB * 2;
+      const isSliceCovered = (sl: TremSlice): boolean => {
+        const slBar = Math.floor((sl.startBeat + 0.04) / Math.max(1, beatsPerMeasure));
+        return (
+          coveredBars.has(slBar) &&
+          sl.startBeat >= emittedMinB - 0.28 &&
+          sl.startBeat < emittedMaxB + 0.12
+        );
+      };
+
+      // Pool all covered note indices so every planned pair reuses existing MIDI note slots cleanly
+      const poolIdxs: number[] = [];
+      for (const si of runSlices) {
+        if (!isSliceCovered(slices[si])) continue;
+        usedSlice.add(si);
+        for (const nIdx of slices[si].noteIdxs) {
+          claimedOrnament.add(nIdx);
+          suppressed.add(nIdx);
+          poolIdxs.push(nIdx);
+        }
+      }
+      for (const gi of ghostSlices) {
+        if (!isSliceCovered(slices[gi])) continue;
+        usedSlice.add(gi);
+        for (const nIdx of slices[gi].noteIdxs) {
+          claimedOrnament.add(nIdx);
+          suppressed.add(nIdx);
+        }
+      }
+
+      let poolCursor = 0;
+      const useBeatGrid = firstSl.hasBeatGrid;
+      const beatToMsLocal = (b: number): number =>
+        useBeatGrid ? firstSl.startMs + (b - rawStartB) * quarterMs : b * quarterMs;
+
+      for (const pair of plannedPairs) {
+        if (poolCursor + canonA.length + canonB.length > poolIdxs.length) break;
+        const pairId = nextTremoloPairId++;
+        const startMsA = Math.max(0, beatToMsLocal(pair.pairStartB));
+        const halfMs = pair.halfDurB * quarterMs;
+        const startBeatB = pair.pairStartB + pair.halfDurB;
+        const startMsB = Math.max(0, beatToMsLocal(startBeatB));
+
+        for (const pitch of canonA) {
+          const nIdx = poolIdxs[poolCursor++];
+          suppressed.delete(nIdx);
+          ornamentAt.set(nIdx, {
+            tremolo: slashes,
+            tremoloPairId: pairId,
+            tremoloPairRole: 'start',
+            pitchOverride: pitch,
+            startOverrideMs: startMsA,
+            startBeatOverride: useBeatGrid ? pair.pairStartB : undefined,
+            durationOverrideMs: halfMs,
+            durationBeatOverride: useBeatGrid ? pair.halfDurB : undefined,
+          });
+        }
+        for (const pitch of canonB) {
+          const nIdx = poolIdxs[poolCursor++];
+          suppressed.delete(nIdx);
+          ornamentAt.set(nIdx, {
+            tremolo: slashes,
+            tremoloPairId: pairId,
+            tremoloPairRole: 'end',
+            pitchOverride: pitch,
+            startOverrideMs: startMsB,
+            startBeatOverride: useBeatGrid ? startBeatB : undefined,
+            durationOverrideMs: halfMs,
+            durationBeatOverride: useBeatGrid ? pair.halfDurB : undefined,
+          });
+        }
+      }
+    }
+  }
+
+  // Pass 0D: Slice-Based Single-Note & Repeated-Chord/Octave Stem Tremolos (`//` 16th & `///` 32nd/unmeasured)
+  // Operates strictly on uninterrupted same-hand chord/note repetitions so moving ostinatos NEVER turn into fake 16th tremolos!
+  const maxSameGapMs = Math.min(188, quarterMs * 0.35);
+  const fastSameAvgLimit = Math.min(102, quarterMs / 4.8);
+  const measuredSameAvgLimit = Math.min(172, quarterMs * 0.315);
+
+  for (const hand of ['rh', 'lh'] as const) {
+    const slices = buildHandTremSlices(hand);
+    const usedSlice = new Set<number>();
+
+    for (let s = 0; s < slices.length; s++) {
+      if (usedSlice.has(s)) continue;
+      let anchor = [...slices[s].pitches];
+      const runSlices: number[] = [s];
+      const ghostSlices: number[] = [];
+      const tremDts: number[] = [];
+      let lastSIdx = s;
+      let velSum = slices[s].maxVel;
+
+      for (let j = s + 1; j < slices.length && runSlices.length < 48; j++) {
+        if (usedSlice.has(j)) break;
+        const cur = slices[j];
+        const dt = cur.startMs - slices[lastSIdx].startMs;
+        if (dt > maxSameGapMs) break;
+        if (dt < 18) continue;
+        if (slicePitchesMatch(anchor, cur.pitches)) {
+          runSlices.push(j);
+          tremDts.push(dt);
+          velSum += cur.maxVel;
+          if (cur.pitches.length > anchor.length) anchor = [...cur.pitches];
+          lastSIdx = j;
+        } else {
+          // Allow bridging an isolated soft crosstalk ghost inside a strong repeated-note tremolo
+          // (e.g. faint harmonic bleed while hammering high A6 in live piano recordings)
+          const avgVel = velSum / runSlices.length;
+          const nextS = slices[j + 1];
+          if (
+            cur.pitches.length === 1 &&
+            cur.maxVel <= avgVel - 12 &&
+            nextS &&
+            !usedSlice.has(j + 1) &&
+            nextS.startMs - slices[lastSIdx].startMs <= maxSameGapMs * 1.45 &&
+            slicePitchesMatch(anchor, nextS.pitches)
+          ) {
+            ghostSlices.push(j);
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (runSlices.length < 4) continue;
+      const firstSl = slices[runSlices[0]];
+      const lastSl = slices[runSlices[runSlices.length - 1]];
+      const totalSpanMs = lastSl.startMs - firstSl.startMs;
+      const avgDt = tremDts.reduce((a, b) => a + b, 0) / tremDts.length;
+      const variance =
+        tremDts.reduce((acc, d) => acc + (d - avgDt) * (d - avgDt), 0) / Math.max(1, tremDts.length);
+      const cv = Math.sqrt(variance) / Math.max(1, avgDt);
+
+      let slashes: 2 | 3 | null = null;
+      if (runSlices.length >= 4 && avgDt <= fastSameAvgLimit && totalSpanMs >= 165) {
+        slashes = 3;
+      } else if (avgDt <= measuredSameAvgLimit && cv <= 0.28) {
+        const isChordOrOctave = anchor.length >= 2;
+        if (
+          (isChordOrOctave && runSlices.length >= 5 && totalSpanMs >= quarterMs * 0.85) ||
+          (!isChordOrOctave && runSlices.length >= 6 && totalSpanMs >= quarterMs * 1.05)
+        ) {
+          slashes = 2;
+        }
+      }
+      if (!slashes) continue;
+
+      const rawStartB = firstSl.startBeat;
+      const rawEndB = lastSl.startBeat + avgDt / quarterMs;
+      const prevNeighborBeat = runSlices[0] > 0 ? slices[runSlices[0] - 1].startBeat : -Infinity;
+      const nextAfterIdx = runSlices[runSlices.length - 1] + 1;
+      const nextNeighborBeat =
+        nextAfterIdx < slices.length ? slices[nextAfterIdx].startBeat : Infinity;
+      const { startB, endB } = snapTremoloBeatSpan(
+        rawStartB,
+        rawEndB,
+        prevNeighborBeat,
+        nextNeighborBeat
+      );
+
+      // Behind Bars p. 224: `//` (16th stem tremolo) requires >= 1 beat (`q` or longer);
+      // `///` (32nd stem tremolo) requires >= 0.5 beat (`8` or longer).
+      const minStemBeats = slashes === 2 ? 1.0 : 0.5;
+      const measureSegs = partitionByMeasure(startB, endB).filter(
+        (seg) => seg.segEnd - seg.segStart >= minStemBeats - 1e-4
+      );
+      if (measureSegs.length === 0) continue;
+
+      // Only suppress strokes actually covered by emitted segments (never erase an uncovered downbeat in the next bar!)
+      const isSegCovered = (sl: TremSlice): boolean =>
+        measureSegs.some((seg) => {
+          const segBar = Math.floor((seg.barStart + 1e-4) / Math.max(1, beatsPerMeasure));
+          const slBar = Math.floor((sl.startBeat + 0.04) / Math.max(1, beatsPerMeasure));
+          return (
+            slBar === segBar &&
+            sl.startBeat >= seg.segStart - 0.28 &&
+            sl.startBeat < seg.segEnd + 0.08
+          );
+        });
+
+      const poolIdxs: number[] = [];
+      for (const si of runSlices) {
+        if (!isSegCovered(slices[si])) continue;
+        usedSlice.add(si);
+        for (const nIdx of slices[si].noteIdxs) {
+          claimedOrnament.add(nIdx);
+          suppressed.add(nIdx);
+          poolIdxs.push(nIdx);
+        }
+      }
+      for (const gi of ghostSlices) {
+        if (!isSegCovered(slices[gi])) continue;
+        usedSlice.add(gi);
+        for (const nIdx of slices[gi].noteIdxs) {
+          claimedOrnament.add(nIdx);
+          suppressed.add(nIdx);
+        }
+      }
+
+      let poolCursor = 0;
+      const useBeatGrid = firstSl.hasBeatGrid;
+      const beatToMsLocal = (b: number): number =>
+        useBeatGrid ? firstSl.startMs + (b - rawStartB) * quarterMs : b * quarterMs;
+
+      for (const seg of measureSegs) {
+        if (poolCursor + anchor.length > poolIdxs.length) break;
+        const durB = seg.segEnd - seg.segStart;
+        const durMs = durB * quarterMs;
+        const startMs = Math.max(0, beatToMsLocal(seg.segStart));
+        for (const pitch of anchor) {
+          const nIdx = poolIdxs[poolCursor++];
+          suppressed.delete(nIdx);
+          ornamentAt.set(nIdx, {
+            tremolo: slashes,
+            pitchOverride: pitch,
+            startOverrideMs: startMs,
+            startBeatOverride: useBeatGrid ? seg.segStart : undefined,
+            durationOverrideMs: durMs,
+            durationBeatOverride: useBeatGrid ? durB : undefined,
+          });
         }
       }
     }
@@ -1115,6 +1580,8 @@ function preprocessOrnaments(
       ornament: orn?.ornament,
       ornamentAccidental: orn?.ornamentAccidental,
       tremolo: orn?.tremolo,
+      tremoloPairId: orn?.tremoloPairId,
+      tremoloPairRole: orn?.tremoloPairRole,
       glissStartId: glissStarts.get(i),
       glissEndId: glissEnds.get(i),
     });
@@ -1486,17 +1953,42 @@ function preprocessOrnaments(
           curSlice.maxRawDurMs,
           curSlice.maxAcousticEndMs - curSlice.startTimeMs
         );
-        const isLandingCandidate = curAcousticDur >= graceLandingMinDurMs && !continuesRun;
+        // Never attach grace notes onto a landing slice that has < 0.40 beats before the next attack
+        // (such notes quantize to <= 16th and later have graceNotes stripped, which would vanish the pickup notes!).
+        const curBeatGap =
+          curSlice.startBeat !== undefined && afterCur?.startBeat !== undefined
+            ? afterCur.startBeat - curSlice.startBeat
+            : Infinity;
+        const isLandingCandidate =
+          curAcousticDur >= graceLandingMinDurMs && !continuesRun && curBeatGap >= 0.4;
 
         if (isLandingCandidate) {
+          // On LH/Bass, a single slightly early key before a multi-note chord is an uneven chord attack/roll,
+          // NOT a grace note colliding with stacked bass chord accidentals!
+          if (targetHand === 'lh' && curSlice.indices.length >= 2) break;
           const isSingleGrace = chainSlices.length === 1;
           if (isSingleGrace) {
             const gNote = annotated[s0.indices[0]];
             const isDry = gNote.durationMs <= graceDryMaxDurMs;
-            const isTightOrnament = absDiff <= 4; // crushed 2nd/3rd flick (even with sustain pedal!)
+            // Guard against uneven simultaneous human chord strikes (e.g. Bb3 + F4 struck 15ms apart
+            // and both held 1.5s together in a quiet `p` ballad) being swallowed as fake grace notes!
+            const chordStrikeWindowMs = Math.min(38, Math.max(24, thirtySecondMs * 0.44));
+            const gEndMs = gNote.startTimeMs + gNote.durationMs;
+            const landEndMs = curSlice.startTimeMs + curSlice.maxRawDurMs;
+            const overlapMs = Math.max(0, Math.min(gEndMs, landEndMs) - curSlice.startTimeMs);
+            const isSustainedTogether =
+              !isDry &&
+              curSlice.maxRawDurMs >= 160 &&
+              overlapMs >= Math.min(gNote.durationMs, curSlice.maxRawDurMs) * 0.65;
+            const isSimultaneousChordSpread = dt <= chordStrikeWindowMs && isSustainedTogether;
+            const isTightOrnament =
+              !isSimultaneousChordSpread &&
+              (absDiff <= 2 || (absDiff <= 4 && gNote.velocity <= curSlice.maxVelocity - 4));
             const isSoftOrnament =
+              !isSimultaneousChordSpread &&
               absDiff <= 7 &&
-              (gNote.velocity <= curSlice.maxVelocity - 8 || gNote.velocity <= 66);
+              gNote.velocity <= curSlice.maxVelocity - 8 &&
+              (hasPedalAt(gNote.startTimeMs) || !isSustainedTogether);
             if (isDry || isTightOrnament || isSoftOrnament) {
               landingSliceIdx = j;
               break;
@@ -1640,11 +2132,14 @@ interface SlotItem {
   durationSlots: number;
   rawDurationMs: number;
   maxVelocity: number;
+  isPedaled?: boolean;
   isTieContinuation?: boolean;
   arpeggio?: 'up' | 'down';
   ornament?: QuantizedOrnamentType;
   ornamentAccidental?: '#' | 'b' | 'n';
   tremolo?: 1 | 2 | 3;
+  tremoloPairId?: number;
+  tremoloPairRole?: 'start' | 'end';
   graceNotes?: number[];
   glissStartId?: number;
   glissStartNote?: number;
@@ -1686,7 +2181,11 @@ function buildStaffEventsForMeasure(
   keySpec?: string,
   octaveDisplayShift = 0,
   tempoFermata = false,
-  isFinalMeasure = false
+  isFinalMeasure = false,
+  detectLegatoSlurs = false,
+  isVocalMelody = false,
+  pedalEvents: ParsedPedalEvent[] = [],
+  isBassStaff = false
 ): {
   events: QuantizedNotationEvent[];
   nextCarryNotes: number[];
@@ -1695,7 +2194,22 @@ function buildStaffEventsForMeasure(
 } {
   const sixteenthMs = quarterMs / 4;
   const thirtySecondMs = quarterMs / 8;
+  const beatsPerMeasureLocal = slotsPerMeasure / 8;
   const slots: (SlotItem | null)[] = Array.from({ length: slotsPerMeasure }, () => null);
+
+  // Sustain-pedal acoustic tail lookup (supports syncopated catch-pedaling within 85ms of release)
+  const getPedalHoldEndMs = (n: AnnotatedMidiNote): number | null => {
+    if (pedalEvents.length === 0) return null;
+    const noteEndMs = n.startTimeMs + n.durationMs;
+    for (let i = 0; i < pedalEvents.length; i++) {
+      const p = pedalEvents[i];
+      if (p.startTimeMs > noteEndMs + 85) break;
+      if (p.endTimeMs >= noteEndMs + 110 && p.startTimeMs <= noteEndMs + 85) {
+        return p.endTimeMs;
+      }
+    }
+    return null;
+  };
 
   if (carryOverNotes.length > 0 && carryOverSlots > 0) {
     slots[0] = {
@@ -1711,13 +2225,33 @@ function buildStaffEventsForMeasure(
     n.startBeat !== undefined ? n.startBeat : n.startTimeMs / quarterMs;
   const getNoteDurBeats = (n: AnnotatedMidiNote): number =>
     n.durationBeats !== undefined ? n.durationBeats : n.durationMs / quarterMs;
+  const getMusicalDurBeats = (n: AnnotatedMidiNote): { durBeats: number; isPedaled: boolean } => {
+    const rawDurBeats = getNoteDurBeats(n);
+    const pedalEndMs = getPedalHoldEndMs(n);
+    if (pedalEndMs === null) {
+      return { durBeats: rawDurBeats, isPedaled: false };
+    }
+    const relBeat = Math.max(0, getNoteBeat(n) - measureStartBeat);
+    const maxInBarBeats = Math.max(rawDurBeats, beatsPerMeasureLocal - relBeat);
+    const pedalTotalBeats = Math.max(rawDurBeats, (pedalEndMs - n.startTimeMs) / quarterMs);
+    if (isBassStaff) {
+      // Behind Bars p. 338: pedaled bass leaps & chord foundations ring cleanly to the next bass event / pedal lift
+      // instead of fragmenting into 3-flag 32nd blips or fake staccato 16ths!
+      return { durBeats: Math.min(pedalTotalBeats, maxInBarBeats), isPedaled: true };
+    }
+    // On Treble, preserve clean melodic phrasing under Ped. without forcing cross-bar ties from pedal alone
+    const trebleCap = Math.min(pedalTotalBeats, maxInBarBeats, Math.max(rawDurBeats * 2.0, 1.0));
+    return { durBeats: Math.max(rawDurBeats, trebleCap), isPedaled: true };
+  };
 
-  // Step 1: Cluster true simultaneous chord attacks (<= 44ms or <= 48% of a 32nd note)
-  // so slightly uneven ballad human chords (30-42ms) stay unified while fast 32nd-note runs NEVER collapse into fake chords!
+  // Step 1: Cluster true simultaneous chord attacks (<= 22ms unconditionally, or 22..44ms ONLY when
+  // genuinely held together as a harmonic chord) so fast 32nd/64th runs NEVER collapse into fake chords!
   const sortedInBar = [...notesInMeasure].sort(
     (a, b) => getNoteBeat(a) - getNoteBeat(b) || a.note - b.note
   );
-  const chordWindowBeats = Math.min(44, thirtySecondMs * 0.48) / quarterMs;
+  const chordWindowMs = Math.min(44, thirtySecondMs * 0.48);
+  const tightChordMs = Math.min(22, chordWindowMs);
+  const chordWindowBeats = chordWindowMs / quarterMs;
   interface AttackCluster {
     onsetBeat: number; // relative to measureStartBeat (clamped >= 0)
     rawOnsetBeat: number; // unclamped relative beat so barline pre-beats never artificially merge with post-beats!
@@ -1729,7 +2263,29 @@ function buildStaffEventsForMeasure(
     const rawRelBeat = getNoteBeat(n) - measureStartBeat;
     const relBeat = Math.max(0, rawRelBeat);
     const prev = clusters[clusters.length - 1];
+    let shouldMergeIntoPrev = false;
     if (prev && rawRelBeat - prev.rawOnsetBeat <= chordWindowBeats) {
+      const dtMs = n.startTimeMs - prev.onsetMs;
+      if (dtMs <= chordWindowMs) {
+        if (dtMs <= tightChordMs) {
+          shouldMergeIntoPrev = dtMs <= 14 || prev.notes.every((pn) => pn.note !== n.note);
+        } else {
+          const isNewPitch = prev.notes.every((pn) => pn.note !== n.note);
+          const minInterval = Math.min(...prev.notes.map((pn) => Math.abs(pn.note - n.note)));
+          const prevMaxDurMs = Math.max(...prev.notes.map((pn) => pn.durationMs));
+          const prevMaxEndMs = Math.max(...prev.notes.map((pn) => pn.startTimeMs + pn.durationMs));
+          const nEndMs = n.startTimeMs + n.durationMs;
+          const overlapMs = Math.max(0, Math.min(prevMaxEndMs, nEndMs) - n.startTimeMs);
+          const shorterDurMs = Math.min(n.durationMs, prevMaxDurMs);
+          const hasStrongChordOverlap = shorterDurMs >= 160 && overlapMs >= shorterDurMs * 0.58;
+          shouldMergeIntoPrev =
+            isNewPitch &&
+            hasStrongChordOverlap &&
+            (minInterval >= 3 || (shorterDurMs >= 200 && overlapMs >= shorterDurMs * 0.72));
+        }
+      }
+    }
+    if (shouldMergeIntoPrev && prev) {
       prev.notes.push(n);
     } else {
       clusters.push({ onsetBeat: relBeat, rawOnsetBeat: rawRelBeat, onsetMs: n.startTimeMs, notes: [n] });
@@ -1770,8 +2326,12 @@ function buildStaffEventsForMeasure(
       if (claimedClusterIndices.has(c)) continue;
       const ob = clusters[c].onsetBeat;
       if (ob >= winStartBeat - tolEdge && ob < winEndBeat - tolEdge) {
-        // NEVER swallow glissando endpoints into a triplet (preserves glissStartId/glissEndId cleanly!)
-        if (clusters[c].notes.some((n) => n.glissStartId !== undefined || n.glissEndId !== undefined)) {
+        // NEVER swallow glissando endpoints or tremolos into a triplet (preserves gliss/tremolo pairs cleanly!)
+        if (
+          clusters[c].notes.some(
+            (n) => n.glissStartId !== undefined || n.glissEndId !== undefined || n.tremolo !== undefined
+          )
+        ) {
           return;
         }
         winClusterIdxs.push(c);
@@ -1873,6 +2433,134 @@ function buildStaffEventsForMeasure(
     }
   };
 
+  // Detect authentic Quintuplets (5:4) & Sextuplets (6:4) in Simple Meters (Behind Bars p. 204-209):
+  // Requires ALL 5 or 6 attacks present, strict 1-to-1 subdivision fit clearly superior to binary 16th/32nd grid,
+  // and zero glissando/tremolo endpoints inside so normal rapid runs never turn into false tuplets!
+  const tryDetectHigherTupletWindow = (
+    winStartSlot: number,
+    winBeats: number,
+    numNotes: 5 | 6,
+    dur: QuantizedDuration,
+    slotSplit: number[],
+    maxErrBeats: number
+  ) => {
+    const totalSlots = slotSplit.reduce((a, b) => a + b, 0);
+    if (winStartSlot + totalSlots > slotsPerMeasure) return;
+    if (winStartSlot === 0 && slots[0]?.isTieContinuation) return;
+    for (let s = winStartSlot; s < winStartSlot + totalSlots; s++) {
+      if (claimedSlots.has(s)) return;
+    }
+
+    const winStartBeat = winStartSlot / 8;
+    const winEndBeat = winStartBeat + winBeats;
+    const tolEdge = winBeats * 0.032;
+    const winClusterIdxs: number[] = [];
+    for (let c = 0; c < clusters.length; c++) {
+      if (claimedClusterIndices.has(c)) continue;
+      const ob = clusters[c].onsetBeat;
+      if (ob >= winStartBeat - tolEdge && ob < winEndBeat - tolEdge) {
+        if (
+          clusters[c].notes.some(
+            (n) => n.glissStartId !== undefined || n.glissEndId !== undefined || n.tremolo !== undefined
+          )
+        ) {
+          return;
+        }
+        winClusterIdxs.push(c);
+      }
+    }
+    // Strict: ALL 5 or 6 attacks must be present (no partial rest-filled quintuplets/sextuplets)
+    if (winClusterIdxs.length !== numNotes) return;
+
+    const stepBeat = winBeats / numNotes;
+    const binaryDiv = dur === '16' ? 4 : 2; // 16th grid for 1-beat 5/6-tuplets; 8th grid for 2-beat 5/6-tuplets
+    const assigned = new Map<number, number>();
+    let sumTupletErr = 0;
+    let sumBinaryErr = 0;
+    let offBinaryCount = 0;
+
+    for (const cIdx of winClusterIdxs) {
+      const relB = clusters[cIdx].onsetBeat - winStartBeat;
+      const slotK = Math.round(relB / stepBeat);
+      if (slotK < 0 || slotK >= numNotes || assigned.has(slotK)) return;
+      const tErr = Math.abs(relB - slotK * stepBeat);
+      if (tErr > maxErrBeats) return;
+      const binErr = Math.abs(relB - Math.round(relB * binaryDiv) / binaryDiv);
+      if (binErr >= (dur === '16' ? 0.038 : 0.065)) offBinaryCount++;
+      sumTupletErr += tErr;
+      sumBinaryErr += binErr;
+      assigned.set(slotK, cIdx);
+    }
+
+    if (assigned.size !== numNotes) return;
+    if (offBinaryCount < 3) return;
+    if (sumTupletErr >= sumBinaryErr * 0.48) return;
+
+    // Verify uniform inter-onset rhythm (reject uneven rubato bursts masquerading as 5/6-tuplets)
+    const stepDts: number[] = [];
+    for (let k = 1; k < numNotes; k++) {
+      const a = clusters[assigned.get(k - 1)!].onsetBeat;
+      const b = clusters[assigned.get(k)!].onsetBeat;
+      stepDts.push(b - a);
+    }
+    const avgDt = stepDts.reduce((a, b) => a + b, 0) / stepDts.length;
+    for (const dt of stepDts) {
+      if (Math.abs(dt - avgDt) > stepBeat * 0.34) return;
+    }
+
+    const groupId = nextTupletGroupId++;
+    const regionEvents: QuantizedNotationEvent[] = [];
+    const idealMs = stepBeat * quarterMs;
+    let cursor = winStartSlot;
+
+    for (let k = 0; k < numNotes; k++) {
+      const sc = slotSplit[k];
+      const cIdx = assigned.get(k)!;
+      const cl = clusters[cIdx];
+      const allSorted = Array.from(new Set(cl.notes.map((n) => n.note))).sort((a, b) => a - b);
+      const sortedNotes =
+        allSorted.length <= 4 ? allSorted : [allSorted[0], ...allSorted.slice(-3)];
+      const mapped = sortedNotes.map((n) =>
+        midiToVexKey(n + octaveDisplayShift, preferFlats, keySpec)
+      );
+      const maxVel = Math.max(...cl.notes.map((n) => n.velocity));
+      const maxDurMs = Math.max(...cl.notes.map((n) => n.durationMs));
+      const firstArp = cl.notes.find((n) => n.arpeggio)?.arpeggio;
+      const firstGrace = cl.notes.find((n) => n.graceNotes && n.graceNotes.length > 0)?.graceNotes;
+      const firstOrn = cl.notes.find((n) => n.ornament);
+      const isMarc = maxVel >= 114 && (maxVel >= measureAvgVel + 22 || maxVel >= 118);
+
+      regionEvents.push({
+        keys: mapped.map((m) => m.key),
+        accidentals: mapped.map((m) => m.accidental),
+        duration: dur,
+        isRest: false,
+        startSlot: cursor,
+        slotCount: sc,
+        staccato: maxDurMs <= idealMs * 0.48,
+        accent: !isMarc && maxVel >= 96 && maxVel >= measureAvgVel + 20,
+        marcato: isMarc,
+        ornament: firstOrn?.ornament,
+        ornamentAccidental: firstOrn?.ornamentAccidental,
+        arpeggio: firstArp,
+        graceNotes: firstGrace
+          ? firstGrace.map((gp) => {
+              const gm = midiToVexKey(gp + octaveDisplayShift, preferFlats, keySpec);
+              return { keys: [gm.key], accidentals: [gm.accidental] };
+            })
+          : undefined,
+        tuplet: { groupId, numNotes, notesOccupied: 4 },
+      });
+      claimedClusterIndices.add(cIdx);
+      cursor += sc;
+    }
+
+    tripletRegions.set(winStartSlot, { startSlot: winStartSlot, totalSlots, events: regionEvents });
+    for (let s = winStartSlot; s < winStartSlot + totalSlots; s++) {
+      claimedSlots.add(s);
+    }
+  };
+
   if (!isCompound && clusters.length >= 2) {
     // 1) Quarter-note triplets (3 quarters in 2 beats: e.g. Beat 1-2 or Beat 3-4 in 4/4)
     for (let s = 0; s + 16 <= slotsPerMeasure; s += 16) {
@@ -1882,9 +2570,301 @@ function buildStaffEventsForMeasure(
     for (let s = 0; s + 8 <= slotsPerMeasure; s += 8) {
       tryDetectTripletWindow(s, 1.0, '8', [3, 2, 3], 0.085);
     }
-    // 3) Sixteenth-note triplets (3 sixteenths in 1 eighth = 0.5 beat, strict tolerance)
+    // 3) Eighth-note Sextuplets (6:4 in 2 beats) & Quintuplets (5:4 in 2 beats)
+    for (let s = 0; s + 16 <= slotsPerMeasure; s += 16) {
+      tryDetectHigherTupletWindow(s, 2.0, 6, '8', [3, 3, 2, 3, 3, 2], 0.055);
+      tryDetectHigherTupletWindow(s, 2.0, 5, '8', [3, 3, 4, 3, 3], 0.055);
+    }
+    // 4) Sixteenth-note Sextuplets (6:4 in 1 beat) & Quintuplets (5:4 in 1 beat) BEFORE split 16th triplets
+    for (let s = 0; s + 8 <= slotsPerMeasure; s += 8) {
+      tryDetectHigherTupletWindow(s, 1.0, 6, '16', [2, 1, 1, 2, 1, 1], 0.038);
+      tryDetectHigherTupletWindow(s, 1.0, 5, '16', [2, 2, 1, 2, 1], 0.038);
+    }
+    // 5) Sixteenth-note triplets (3 sixteenths in 1 eighth = 0.5 beat, strict tolerance)
     for (let s = 0; s + 4 <= slotsPerMeasure; s += 4) {
       tryDetectTripletWindow(s, 0.5, '16', [1, 2, 1], 0.048);
+    }
+  }
+
+  // Step 1C: 64th-Note Dense Run Detector & Monotonic Anti-Collision Builder (Behind Bars / Dorico):
+  // Slow rubato cadenzas & rapid arpeggio/scale runs (> 4 sequential attacks per 8th-note bin, or
+  // sub-32nd sequential steps < 0.095 beats that would overflow/collide on the 32nd-note grid) MUST
+  // upgrade to a 64th-note sub-grid (8 sub-slots per 8th bin) with monotonic non-colliding placement
+  // so sequential melodic notes NEVER smash into fake dissonant minor-2nd chords!
+  {
+    const numEighthBins = Math.floor(slotsPerMeasure / 4);
+    const binClusters64: number[][] = Array.from({ length: numEighthBins }, () => []);
+    const binBlocked64: boolean[] = Array.from({ length: numEighthBins }, (_, b) => {
+      if (b === 0 && slots[0]?.isTieContinuation) return true;
+      for (let s = b * 4; s < b * 4 + 4; s++) {
+        if (claimedSlots.has(s)) return true;
+      }
+      return false;
+    });
+
+    for (let c = 0; c < clusters.length; c++) {
+      if (claimedClusterIndices.has(c)) continue;
+      const rawSub = Math.max(0, Math.min(slotsPerMeasure * 2 - 1, Math.round(clusters[c].onsetBeat * 16)));
+      const b = Math.floor(rawSub / 8);
+      if (b < 0 || b >= numEighthBins) continue;
+      if (
+        clusters[c].notes.some(
+          (n) =>
+            n.glissStartId !== undefined ||
+            n.glissEndId !== undefined ||
+            n.tremolo !== undefined ||
+            n.ornament !== undefined
+        )
+      ) {
+        binBlocked64[b] = true;
+      }
+      binClusters64[b].push(c);
+    }
+
+    const active64Bins = new Set<number>();
+    for (let b = 0; b < numEighthBins; b++) {
+      if (binBlocked64[b]) continue;
+      const idxs = binClusters64[b];
+      if (idxs.length >= 5) {
+        // Pigeonhole guarantee: >= 5 distinct sequential attacks cannot fit in 4 thirty-second slots!
+        active64Bins.add(b);
+        continue;
+      }
+      if (idxs.length >= 3) {
+        let hasSub32NewPitchStep = false;
+        let has32Collision = false;
+        const seen32 = new Set<number>();
+        for (let k = 0; k < idxs.length; k++) {
+          const cur = clusters[idxs[k]];
+          const s32 = Math.round(cur.onsetBeat * 8);
+          if (seen32.has(s32)) has32Collision = true;
+          seen32.add(s32);
+          if (k > 0) {
+            const prev = clusters[idxs[k - 1]];
+            const dtB = cur.onsetBeat - prev.onsetBeat;
+            const hasDiffPitch = cur.notes.some((n) => !prev.notes.some((pn) => pn.note === n.note));
+            if (dtB < 0.095 && hasDiffPitch) {
+              hasSub32NewPitchStep = true;
+            }
+          }
+        }
+        if (hasSub32NewPitchStep && (idxs.length >= 4 || has32Collision)) {
+          active64Bins.add(b);
+        }
+      }
+    }
+
+    // Helper: split a span inside a 64th sub-grid cleanly along 8th (8), 16th (4), 32nd (2) boundaries
+    const pick64Duration = (
+      subIdx: number,
+      spanSubs: number,
+      isRest: boolean
+    ): { dur: QuantizedDuration; subs: number } => {
+      const posInEighth = subIdx % 8;
+      const availInEighth = Math.min(spanSubs, 8 - posInEighth);
+      if (posInEighth === 0) {
+        if (availInEighth === 8) return { dur: '8', subs: 8 };
+        if (availInEighth >= 6) return { dur: '16d', subs: 6 };
+        if (availInEighth >= 4) return { dur: '16', subs: 4 };
+        if (availInEighth === 3 && !isRest) return { dur: '32d', subs: 3 };
+        if (availInEighth >= 2) return { dur: '32', subs: 2 };
+        return { dur: '64', subs: 1 };
+      }
+      if (posInEighth === 4) {
+        if (availInEighth === 4) return { dur: '16', subs: 4 };
+        if (availInEighth === 3 && !isRest) return { dur: '32d', subs: 3 };
+        if (availInEighth >= 2) return { dur: '32', subs: 2 };
+        return { dur: '64', subs: 1 };
+      }
+      if (posInEighth % 2 === 0) {
+        const capped = Math.min(availInEighth, 4 - (posInEighth % 4));
+        if (capped >= 2) return { dur: '32', subs: 2 };
+        return { dur: '64', subs: 1 };
+      }
+      // Clean syncopated `64 + 32d` / `64 + 32 + 64` inside a 16th group instead of awkward `64 ~ 64` micro-ties!
+      if (!isRest && (posInEighth === 1 || posInEighth === 5)) {
+        if (availInEighth === 3) return { dur: '32d', subs: 3 };
+        if (availInEighth >= 2) return { dur: '32', subs: 2 };
+      }
+      return { dur: '64', subs: 1 };
+    };
+
+    // Group adjacent active64Bins into contiguous regions so rapid runs flow smoothly across 8th boundaries
+    let b = 0;
+    while (b < numEighthBins) {
+      if (!active64Bins.has(b)) {
+        b++;
+        continue;
+      }
+      const runStartBin = b;
+      while (b + 1 < numEighthBins && active64Bins.has(b + 1)) {
+        b++;
+      }
+      const runEndBin = b;
+      b++;
+
+      const runStartSlot = runStartBin * 4;
+      const runTotalSlots = (runEndBin - runStartBin + 1) * 4;
+      const totalSubSlots = runTotalSlots * 2;
+      const runStartBeat = runStartSlot / 8;
+
+      const runClusterIdxs: number[] = [];
+      for (let rb = runStartBin; rb <= runEndBin; rb++) {
+        runClusterIdxs.push(...binClusters64[rb]);
+      }
+      runClusterIdxs.sort((a, cIdx) => clusters[a].onsetBeat - clusters[cIdx].onsetBeat);
+
+      // Monotonic non-colliding placement with back-shift compaction -> 0 fake chords!
+      const subClusters: (number[] | null)[] = Array.from({ length: totalSubSlots }, () => null);
+      let lastSub = -1;
+      for (const cIdx of runClusterIdxs) {
+        const rawSub = (clusters[cIdx].onsetBeat - runStartBeat) * 16;
+        let target = Math.max(0, Math.min(totalSubSlots - 1, Math.round(rawSub)));
+        if (target <= lastSub) {
+          if (lastSub + 1 < totalSubSlots) {
+            target = lastSub + 1;
+          } else {
+            // Back-shift compaction: pull the packed suffix left by 1 into the nearest free gap
+            let freeIdx = -1;
+            for (let k = totalSubSlots - 1; k >= 0; k--) {
+              if (subClusters[k] === null) {
+                freeIdx = k;
+                break;
+              }
+            }
+            if (freeIdx >= 0) {
+              for (let k = freeIdx; k < totalSubSlots - 1; k++) {
+                subClusters[k] = subClusters[k + 1];
+              }
+              subClusters[totalSubSlots - 1] = null;
+              target = totalSubSlots - 1;
+            } else {
+              // Extreme > 16 notes/beat burst: fallback to last sub-slot
+              target = totalSubSlots - 1;
+            }
+          }
+        }
+        if (subClusters[target] === null) {
+          subClusters[target] = [cIdx];
+          lastSub = target;
+        } else {
+          subClusters[target]!.push(cIdx);
+        }
+      }
+
+      // Snap slightly late 8th-boundary 64th entries (`8*k + 1` with empty `8*k`, rawOffset <= 1.35 subs)
+      // cleanly onto `8*k` so arpeggios start squarely on the 8th beat without leading `64r` or `~ 64` overhang ties!
+      for (let edge = 0; edge < totalSubSlots; edge += 8) {
+        if (
+          subClusters[edge] === null &&
+          edge + 1 < totalSubSlots &&
+          subClusters[edge + 1] !== null &&
+          (edge === 0 || subClusters[edge - 1] === null)
+        ) {
+          const edgeC = clusters[subClusters[edge + 1]![0]];
+          const edgeRawSub = (edgeC.onsetBeat - (runStartBeat + (edge / 8) * 0.5)) * 16;
+          if (edgeRawSub <= 1.35) {
+            subClusters[edge] = subClusters[edge + 1];
+            subClusters[edge + 1] = null;
+          }
+        }
+      }
+
+      const regionEvents: QuantizedNotationEvent[] = [];
+      let subIdx = 0;
+      const sixtyFourthMs = thirtySecondMs * 0.5;
+      while (subIdx < totalSubSlots) {
+        const bucket = subClusters[subIdx];
+        if (!bucket || bucket.length === 0) {
+          let emptySubs = 0;
+          while (subIdx + emptySubs < totalSubSlots && !subClusters[subIdx + emptySubs]) {
+            emptySubs++;
+          }
+          const { dur, subs } = pick64Duration(subIdx, emptySubs, true);
+          regionEvents.push({
+            keys: ['b/4'],
+            accidentals: [null],
+            duration: dur,
+            isRest: true,
+            startSlot: runStartSlot + subIdx / 2,
+            slotCount: subs / 2,
+          });
+          subIdx += subs;
+        } else {
+          let freeSubUntil = 1;
+          while (subIdx + freeSubUntil < totalSubSlots && !subClusters[subIdx + freeSubUntil]) {
+            freeSubUntil++;
+          }
+
+          const bucketNotes = bucket.flatMap((cIdx) => clusters[cIdx].notes);
+          const allSorted = Array.from(new Set(bucketNotes.map((n) => n.note))).sort((a, z) => a - z);
+          const sortedNotes =
+            allSorted.length <= 5 ? allSorted : [allSorted[0], ...allSorted.slice(-4)];
+          const mapped = sortedNotes.map((n) =>
+            midiToVexKey(n + octaveDisplayShift, preferFlats, keySpec)
+          );
+          const maxVel = Math.max(...bucketNotes.map((n) => n.velocity));
+          const maxRawDurMs = Math.max(...bucketNotes.map((n) => n.durationMs));
+          const anyPedaled = bucketNotes.some((n) => getPedalHoldEndMs(n) !== null);
+          const firstArp = bucketNotes.find((n) => n.arpeggio)?.arpeggio;
+          const firstGrace = bucketNotes.find((n) => n.graceNotes && n.graceNotes.length > 0)?.graceNotes;
+
+          // Keep flowing cadenza/run legato without ugly `64r`/`32r` micro-rests between consecutive notes!
+          let remainingSubs = freeSubUntil;
+          if (
+            freeSubUntil >= 4 &&
+            !anyPedaled &&
+            maxRawDurMs < freeSubUntil * sixtyFourthMs * 0.45
+          ) {
+            const rawSubs = Math.max(1, Math.round(maxRawDurMs / Math.max(1, sixtyFourthMs)));
+            remainingSubs = Math.min(freeSubUntil, Math.max(2, rawSubs));
+          }
+
+          const isMarc = maxVel >= 114 && (maxVel >= measureAvgVel + 22 || maxVel >= 118);
+          const isAcc = !isMarc && maxVel >= 96 && maxVel >= measureAvgVel + 20;
+          const mappedGraces = firstGrace
+            ? firstGrace.map((gp) => {
+                const gm = midiToVexKey(gp + octaveDisplayShift, preferFlats, keySpec);
+                return { keys: [gm.key], accidentals: [gm.accidental] };
+              })
+            : undefined;
+
+          let isFirstChunk = true;
+          while (remainingSubs > 0 && subIdx < totalSubSlots) {
+            const { dur, subs } = pick64Duration(subIdx, remainingSubs, false);
+            const leftover = remainingSubs - subs;
+            regionEvents.push({
+              keys: mapped.map((m) => m.key),
+              accidentals: mapped.map((m) => m.accidental),
+              duration: dur,
+              isRest: false,
+              startSlot: runStartSlot + subIdx / 2,
+              slotCount: subs / 2,
+              tieToNext: leftover > 0,
+              tieFromPrev: !isFirstChunk,
+              accent: isFirstChunk && isAcc ? true : undefined,
+              marcato: isFirstChunk && isMarc ? true : undefined,
+              arpeggio: isFirstChunk ? firstArp : undefined,
+              graceNotes: isFirstChunk ? mappedGraces : undefined,
+            });
+            subIdx += subs;
+            remainingSubs -= subs;
+            isFirstChunk = false;
+          }
+        }
+      }
+
+      for (const cIdx of runClusterIdxs) {
+        claimedClusterIndices.add(cIdx);
+      }
+      tripletRegions.set(runStartSlot, {
+        startSlot: runStartSlot,
+        totalSlots: runTotalSlots,
+        events: regionEvents,
+      });
+      for (let s = runStartSlot; s < runStartSlot + runTotalSlots; s++) {
+        claimedSlots.add(s);
+      }
     }
   }
 
@@ -1963,7 +2943,12 @@ function buildStaffEventsForMeasure(
     }
   }
 
-  const placeIntoSlot = (slot: number, n: AnnotatedMidiNote, durSlots: number) => {
+  const placeIntoSlot = (
+    slot: number,
+    n: AnnotatedMidiNote,
+    durSlots: number,
+    isPedaled = false
+  ) => {
     if (claimedSlots.has(slot)) return;
     const existing = slots[slot];
     if (!existing || existing.isTieContinuation) {
@@ -1972,11 +2957,14 @@ function buildStaffEventsForMeasure(
         durationSlots: durSlots,
         rawDurationMs: n.durationMs,
         maxVelocity: n.velocity,
+        isPedaled,
         isTieContinuation: false,
         arpeggio: n.arpeggio,
         ornament: n.ornament,
         ornamentAccidental: n.ornamentAccidental,
         tremolo: n.tremolo,
+        tremoloPairId: n.tremoloPairId,
+        tremoloPairRole: n.tremoloPairRole,
         graceNotes: n.graceNotes,
         glissStartId: n.glissStartId,
         glissStartNote: n.glissStartId ? n.note : undefined,
@@ -1988,12 +2976,17 @@ function buildStaffEventsForMeasure(
       existing.durationSlots = Math.max(existing.durationSlots, durSlots);
       existing.rawDurationMs = Math.max(existing.rawDurationMs, n.durationMs);
       existing.maxVelocity = Math.max(existing.maxVelocity, n.velocity);
+      if (isPedaled) existing.isPedaled = true;
       if (n.arpeggio && !existing.arpeggio) existing.arpeggio = n.arpeggio;
       if (n.ornament && !existing.ornament) {
         existing.ornament = n.ornament;
         existing.ornamentAccidental = n.ornamentAccidental;
       }
       if (n.tremolo && !existing.tremolo) existing.tremolo = n.tremolo;
+      if (n.tremoloPairId && !existing.tremoloPairId) {
+        existing.tremoloPairId = n.tremoloPairId;
+        existing.tremoloPairRole = n.tremoloPairRole;
+      }
       if (n.graceNotes && !existing.graceNotes) existing.graceNotes = n.graceNotes;
       if (n.glissStartId && !existing.glissStartId) {
         existing.glissStartId = n.glissStartId;
@@ -2006,34 +2999,143 @@ function buildStaffEventsForMeasure(
     }
   };
 
-  for (const cluster of remainingClusters) {
+  const slotOriginOnsetMs: (number | null)[] = Array.from({ length: slotsPerMeasure }, () => null);
+  const slotOriginBeat: (number | null)[] = Array.from({ length: slotsPerMeasure }, () => null);
+  for (let ci = 0; ci < remainingClusters.length; ci++) {
+    const cluster = remainingClusters[ci];
     const raw32 = cluster.onsetBeat * 8;
     const bin = Math.floor(Math.max(0, Math.round(raw32)) / 4);
     const use32 = active32Bins.has(bin);
 
     let slot: number;
+    let placedAs32 = use32;
+    let forceSingle32Slot = false;
     if (use32) {
       slot = Math.min(slotsPerMeasure - 1, Math.max(0, Math.round(raw32)));
+      // Clamp away from claimed 64th/tuplet regions so boundary notes (e.g. A5 right before a 64th cascade) never drop!
+      if (claimedSlots.has(slot)) {
+        if (slot - 1 >= 0 && !claimedSlots.has(slot - 1)) {
+          slot = slot - 1;
+        } else if (slot + 1 < slotsPerMeasure && !claimedSlots.has(slot + 1)) {
+          slot = slot + 1;
+        }
+      }
       // Preserve sequential 32nd-note attacks in fast rubato runs (never smash onto an already occupied 32nd slot)
-      if (
-        slots[slot] &&
-        !slots[slot]!.isTieContinuation &&
-        slot + 1 < slotsPerMeasure &&
-        !claimedSlots.has(slot + 1) &&
-        (!slots[slot + 1] || slots[slot + 1]!.isTieContinuation)
-      ) {
-        slot = slot + 1;
+      if (slots[slot] && !slots[slot]!.isTieContinuation) {
+        if (
+          slot + 1 < slotsPerMeasure &&
+          !claimedSlots.has(slot + 1) &&
+          (!slots[slot + 1] || slots[slot + 1]!.isTieContinuation)
+        ) {
+          slot = slot + 1;
+        } else if (
+          slot - 1 >= 0 &&
+          !claimedSlots.has(slot - 1) &&
+          (!slots[slot - 1] || slots[slot - 1]!.isTieContinuation)
+        ) {
+          // Shift the earlier occupied slot back by 1 into the free 32nd slot to preserve strict sequential order!
+          slots[slot - 1] = slots[slot];
+          slotOriginOnsetMs[slot - 1] = slotOriginOnsetMs[slot];
+          slotOriginBeat[slot - 1] = slotOriginBeat[slot];
+          slots[slot] = null;
+          slotOriginOnsetMs[slot] = null;
+          slotOriginBeat[slot] = null;
+        }
       }
     } else {
       slot = Math.min(slotsPerMeasure - 2, Math.max(0, Math.round(cluster.onsetBeat * 4) * 2));
+      if (claimedSlots.has(slot)) {
+        if (slot - 1 >= 0 && !claimedSlots.has(slot - 1)) {
+          slot = slot - 1;
+          placedAs32 = true;
+          active32Bins.add(Math.floor(slot / 4));
+        } else if (slot + 2 < slotsPerMeasure && !claimedSlots.has(slot + 2)) {
+          slot = slot + 2;
+        }
+      }
+      const existingAt16 = slots[slot];
+      if (existingAt16 && !existingAt16.isTieContinuation) {
+        const hasNewPitch = cluster.notes.some((n) => !existingAt16.notes.includes(n.note));
+        const prevOnsetMs = slotOriginOnsetMs[slot];
+        const prevBeat = slotOriginBeat[slot];
+        const dtBeats = prevBeat !== null ? cluster.onsetBeat - prevBeat : 0;
+        const isSequentialGap =
+          prevOnsetMs !== null &&
+          cluster.onsetMs - prevOnsetMs >= Math.min(55, thirtySecondMs * 0.6);
+
+        let resolvedOn16Grid = false;
+        // Priority 1: For 16th-scale sequential gaps (dtBeats >= 0.14, e.g. G3 -> F#3 bass walkdown),
+        // resolve onto an adjacent free 16th slot (slot-2 or slot+2) instead of inventing fake 32nd beams!
+        if (hasNewPitch && isSequentialGap && dtBeats >= 0.14 && slot % 2 === 0) {
+          if (
+            slot >= 2 &&
+            !claimedSlots.has(slot - 2) &&
+            (!slots[slot - 2] || slots[slot - 2]!.isTieContinuation) &&
+            prevBeat !== null &&
+            prevBeat * 4 < slot / 2
+          ) {
+            slots[slot - 2] = existingAt16;
+            slotOriginOnsetMs[slot - 2] = prevOnsetMs;
+            slotOriginBeat[slot - 2] = prevBeat;
+            slots[slot] = null;
+            slotOriginOnsetMs[slot] = null;
+            slotOriginBeat[slot] = null;
+            resolvedOn16Grid = true;
+          } else if (
+            slot + 2 < slotsPerMeasure &&
+            !claimedSlots.has(slot + 2) &&
+            (!slots[slot + 2] || slots[slot + 2]!.isTieContinuation) &&
+            cluster.onsetBeat * 4 > slot / 2
+          ) {
+            slot = slot + 2;
+            resolvedOn16Grid = true;
+          }
+        }
+
+        // Priority 2: For genuine 32nd-scale pickup pairs (e.g. A3 -> Bb3, 86ms apart),
+        // place cleanly at slot + 1 (`32 + 32`) so they NEVER smash into a fake minor-2nd chord!
+        if (
+          !resolvedOn16Grid &&
+          slot + 1 < slotsPerMeasure &&
+          !claimedSlots.has(slot + 1) &&
+          (!slots[slot + 1] || slots[slot + 1]!.isTieContinuation)
+        ) {
+          const clusterMaxDurMs = Math.max(...cluster.notes.map((n) => n.durationMs));
+          const clusterMaxDurBeats = Math.max(...cluster.notes.map(getNoteDurBeats));
+          const isShortSequential =
+            existingAt16.rawDurationMs <= sixteenthMs * 1.25 ||
+            clusterMaxDurMs <= sixteenthMs * 1.25;
+          const nextCluster = remainingClusters[ci + 1];
+          const nextClusterSlot16 = nextCluster
+            ? Math.min(slotsPerMeasure - 2, Math.max(0, Math.round(nextCluster.onsetBeat * 4) * 2))
+            : slotsPerMeasure;
+          const endsCleanlyOnOddSlot =
+            clusterMaxDurBeats <= 0.22 ||
+            slot + 2 >= slotsPerMeasure ||
+            nextClusterSlot16 <= slot + 2;
+
+          if (hasNewPitch && isSequentialGap && isShortSequential && endsCleanlyOnOddSlot) {
+            slot = slot + 1;
+            placedAs32 = true;
+            forceSingle32Slot = true;
+            active32Bins.add(Math.floor((slot - 1) / 4));
+          }
+        }
+      }
     }
 
+    if (slotOriginOnsetMs[slot] === null) {
+      slotOriginOnsetMs[slot] = cluster.onsetMs;
+      slotOriginBeat[slot] = cluster.onsetBeat;
+    }
     for (const n of cluster.notes) {
-      const durBeats = getNoteDurBeats(n);
-      const durSlots = use32
-        ? Math.max(1, Math.round(durBeats * 8))
-        : Math.max(2, Math.round(durBeats * 4) * 2);
-      placeIntoSlot(slot, n, durSlots);
+      const { durBeats, isPedaled } = getMusicalDurBeats(n);
+      const durSlots = forceSingle32Slot
+        ? 1
+        : placedAs32
+          ? Math.max(1, Math.round(durBeats * 8))
+          : Math.max(2, Math.round(durBeats * 4) * 2);
+      placeIntoSlot(slot, n, durSlots, isPedaled);
     }
   }
 
@@ -2061,18 +3163,20 @@ function buildStaffEventsForMeasure(
 
   const events: QuantizedNotationEvent[] = [];
   const eventVelocities: (number | null)[] = [];
+  const eventMeta: ({ topMidi: number; rawDurMs: number; keyCount: number } | null)[] = [];
   let idx = 0;
   let nextCarryNotes: number[] = [];
   let nextCarrySlots = 0;
   const beatSize = isCompound ? 12 : 8;
 
   while (idx < slotsPerMeasure) {
-    // Emit pre-built Triplet region cleanly when cursor reaches it
+    // Emit pre-built Triplet / Quintuplet / Sextuplet region cleanly when cursor reaches it
     const tripRegion = tripletRegions.get(idx);
     if (tripRegion) {
       events.push(...tripRegion.events);
       for (const te of tripRegion.events) {
         eventVelocities.push(te.isRest ? null : measureAvgVel);
+        eventMeta.push(null);
       }
       idx += tripRegion.totalSlots;
       continue;
@@ -2104,6 +3208,7 @@ function buildStaffEventsForMeasure(
         slotCount: step,
       });
       eventVelocities.push(null);
+      eventMeta.push(null);
       idx += step;
     } else {
       let freeUntil = 1;
@@ -2127,37 +3232,39 @@ function buildStaffEventsForMeasure(
       );
       const in32Bin = active32Bins.has(Math.floor(idx / 4));
 
-      // Staccato / Staccatissimo Eighth-Note Promotion (Behind Bars — ONLY in non-32nd passages)
+      // Staccato / Staccatissimo Eighth-Note Promotion (Behind Bars — ONLY in non-32nd, UNPEDALED passages
+      // with physically short acoustic duration <= 220ms; never mark 350-500ms slow-rubato notes staccato!)
       let effDurationSlots = group.durationSlots;
       let isStaccato = false;
       let isStaccatissimo = false;
-      if (
+      const canMarkStaccato =
         !in32Bin &&
         !group.isTieContinuation &&
+        !group.isPedaled &&
         !group.ornament &&
         !group.tremolo &&
+        group.rawDurationMs <= 220;
+      if (
+        canMarkStaccato &&
         idx % 4 === 0 &&
         freeUntil >= 4 &&
         effDurationSlots === 2 &&
         group.rawDurationMs <= sixteenthMs * 1.35
       ) {
         effDurationSlots = 4;
-        if (group.rawDurationMs <= 50 && group.maxVelocity >= 72) {
+        if (group.rawDurationMs <= 55 && group.maxVelocity >= 72) {
           isStaccatissimo = true;
         } else {
           isStaccato = true;
         }
       } else if (
-        !in32Bin &&
-        !group.isTieContinuation &&
-        !group.ornament &&
-        !group.tremolo &&
+        canMarkStaccato &&
         effDurationSlots >= 4 &&
         effDurationSlots <= 8 &&
         group.rawDurationMs <= effDurationSlots * thirtySecondMs * 0.52
       ) {
         if (
-          group.rawDurationMs <= 50 &&
+          group.rawDurationMs <= 55 &&
           group.rawDurationMs <= effDurationSlots * thirtySecondMs * 0.28 &&
           group.maxVelocity >= 72
         ) {
@@ -2210,19 +3317,28 @@ function buildStaffEventsForMeasure(
         remaining = freeUntil;
         effDurationSlots = Math.max(effDurationSlots, freeUntil);
       }
-      // Universal Zero-32nd-Overhang Rule: NEVER split a chord/note into a microscopic `16 ~ 32`, `8 ~ 32`, `q ~ 32`, or `32 ~ 32`
+      // Universal Zero-32nd-Overhang Rule: NEVER split a chord/note into a microscopic `16 ~ 32`, `8 ~ 32`, or `q ~ 32`
       // tail crossing an 8th-note boundary by just 1 thirty-second slot!
+      // Guard: never chop a genuinely sustained 2-slot singing note (e.g. 600ms F#6) down to `32 + 32r`!
       {
         const endSlotAfterClean = groupStartIdx + remaining;
         const crossesEighth =
           Math.floor(groupStartIdx / 4) < Math.floor((endSlotAfterClean - 1) / 4);
-        if (crossesEighth && endSlotAfterClean % 4 === 1 && remaining >= 2) {
+        const wouldChopLongNoteTo32 =
+          remaining === 2 &&
+          (group.isPedaled || group.rawDurationMs >= thirtySecondMs * 1.6);
+        if (
+          crossesEighth &&
+          endSlotAfterClean % 4 === 1 &&
+          remaining >= 2 &&
+          !wouldChopLongNoteTo32
+        ) {
           remaining -= 1;
           effDurationSlots = remaining;
         }
       }
 
-      // Expressive Tenuto (—): full-value warm weight on a non-tied chord/note (>= 88% full value, strong touch)
+      // Expressive Tenuto (—): genuinely leaned-into isolated warm weight clearly emphasized above bar average
       const isTenuto =
         !isStaccato &&
         !isStaccatissimo &&
@@ -2235,7 +3351,8 @@ function buildStaffEventsForMeasure(
         remaining >= 4 &&
         remaining <= 8 &&
         sortedNotes.length >= 2 &&
-        group.maxVelocity >= 84 &&
+        group.maxVelocity >= 90 &&
+        group.maxVelocity >= measureAvgVel + 10 &&
         group.rawDurationMs >= remaining * thirtySecondMs * 0.88 &&
         group.rawDurationMs <= remaining * thirtySecondMs * 1.15;
 
@@ -2252,9 +3369,12 @@ function buildStaffEventsForMeasure(
       // Split cleanly across beats / invisible barline / barlines with explicit ties ONLY where musically required
       while (remaining > 0 && idx < slotsPerMeasure) {
         const isTiedChunk = isFirstChunk ? Boolean(group.isTieContinuation) : true;
+        // Behind Bars p. 226: Split whole-bar stem tremolos into two tied half notes so `//` / `///` always sit crisply on stems!
+        const chunkCap =
+          group.tremolo && !group.tremoloPairId && remaining >= 32 && idx === 0 ? 16 : remaining;
         const { dur, step } = pickDurationForSpan(
           idx,
-          remaining,
+          chunkCap,
           slotsPerMeasure,
           false,
           isCompound,
@@ -2265,6 +3385,7 @@ function buildStaffEventsForMeasure(
         const carryOverAmt = effDurationSlots - freeUntil;
         const crossesBar =
           !isFinalMeasure &&
+          !group.tremoloPairId &&
           idx + step >= slotsPerMeasure &&
           reachesBarEnd &&
           carryOverAmt >= 4;
@@ -2361,7 +3482,9 @@ function buildStaffEventsForMeasure(
           fermata: isFinalBarFermata || isTempoDipFermata,
           ornament: isFirstChunk ? group.ornament : undefined,
           ornamentAccidental: isFirstChunk ? group.ornamentAccidental : undefined,
-          tremolo: isFirstChunk ? group.tremolo : undefined,
+          tremolo: group.tremolo,
+          tremoloPairId: isFirstChunk ? group.tremoloPairId : undefined,
+          tremoloPairRole: isFirstChunk ? group.tremoloPairRole : undefined,
           arpeggio: isFirstChunk ? group.arpeggio : undefined,
           graceNotes: isFirstChunk ? mappedGraces : undefined,
           glissStartId: leftoverInMeasure === 0 ? group.glissStartId : undefined,
@@ -2376,6 +3499,15 @@ function buildStaffEventsForMeasure(
               : undefined,
         });
         eventVelocities.push(isFirstChunk && !group.isTieContinuation ? group.maxVelocity : null);
+        eventMeta.push(
+          isFirstChunk && !group.isTieContinuation
+            ? {
+                topMidi: sortedNotes[sortedNotes.length - 1],
+                rawDurMs: group.rawDurationMs,
+                keyCount: sortedNotes.length,
+              }
+            : null
+        );
 
         if (crossesBar) {
           nextCarryNotes = sortedNotes;
@@ -2386,6 +3518,182 @@ function buildStaffEventsForMeasure(
         idx += step;
         remaining -= step;
         isFirstChunk = false;
+      }
+    }
+  }
+
+  // Behind Bars p. 224-228 Engraving Invariants for Tremolos:
+  // 1) `//` (16th-note tremolo) MUST sit on quarter note or longer (`slotCount >= 8`, never 8th/16th/32nd).
+  // 2) `///` (32nd-note tremolo) MUST sit on eighth note or longer (`slotCount >= 4`, never 16th/32nd).
+  // 3) Paired 2-note fingered tremolos (`start` + `end`) MUST be adjacent within the same measure;
+  //    any orphaned half cleanly strips its broken pair metadata.
+  for (const ev of events) {
+    if (!ev.tremolo) continue;
+    const minSlots = ev.tremolo === 2 ? 8 : 4;
+    if (ev.isRest || ev.slotCount < minSlots) {
+      delete ev.tremolo;
+      delete ev.tremoloPairId;
+      delete ev.tremoloPairRole;
+    }
+  }
+
+  // Behind Bars Engraving Invariants for Grace Notes & Tenuto:
+  // 1) Never wedge a grace note inside a 16th/32nd note OR on a mid-beam note (prevents grace-inside-beam crashes),
+  //    nor onto a dense heavily-accidentalized chord where it would collide with stacked accidentals.
+  // 2) Keep at most one emphasized Tenuto (`—`) per measure per staff so loud passages never spam `-` on every beat.
+  let bestTenutoIdx = -1;
+  let bestTenutoVel = -1;
+  let tenutoCount = 0;
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (ev.graceNotes && ev.graceNotes.length > 0) {
+      const prev = i > 0 ? events[i - 1] : undefined;
+      const isMidBeam =
+        ev.slotCount <= 6 &&
+        prev !== undefined &&
+        !prev.isRest &&
+        prev.slotCount <= 6 &&
+        Math.floor(prev.startSlot / beatSize) === Math.floor(ev.startSlot / beatSize);
+      const denseAccidentalChord =
+        ev.keys.length >= 3 && ev.accidentals.filter((a) => a !== null).length >= 2;
+      if (ev.isRest || ev.slotCount < 4 || isMidBeam || denseAccidentalChord) {
+        delete ev.graceNotes;
+      }
+    }
+    if (ev.tenuto) {
+      tenutoCount++;
+      const v = eventVelocities[i] ?? 0;
+      if (v > bestTenutoVel) {
+        bestTenutoVel = v;
+        bestTenutoIdx = i;
+      }
+    }
+  }
+  if (tenutoCount > 1) {
+    for (let i = 0; i < events.length; i++) {
+      if (i !== bestTenutoIdx && events[i].tenuto) {
+        events[i].tenuto = false;
+      }
+    }
+  }
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (ev.tremoloPairId === undefined) continue;
+    if (ev.tremoloPairRole === 'start') {
+      const next = events[i + 1];
+      const validPair =
+        next !== undefined &&
+        !next.isRest &&
+        next.tremoloPairId === ev.tremoloPairId &&
+        next.tremoloPairRole === 'end' &&
+        next.tremolo === ev.tremolo;
+      if (!validPair) {
+        delete ev.tremoloPairId;
+        delete ev.tremoloPairRole;
+        if (ev.slotCount < 8) delete ev.tremolo;
+      }
+    } else if (ev.tremoloPairRole === 'end') {
+      const prev = events[i - 1];
+      const validPair =
+        prev !== undefined &&
+        !prev.isRest &&
+        prev.tremoloPairId === ev.tremoloPairId &&
+        prev.tremoloPairRole === 'start' &&
+        prev.tremolo === ev.tremolo;
+      if (!validPair) {
+        delete ev.tremoloPairId;
+        delete ev.tremoloPairRole;
+        if (ev.slotCount < 8) delete ev.tremolo;
+      }
+    }
+  }
+
+  // Behind Bars p. 110-115: Detect Genuine Legato Phrase Slurs (distinct from same-pitch Ties!)
+  // Strictly on Treble melody / Vocal Lead Sheets when consecutive different-pitch notes overlap smoothly.
+  if (detectLegatoSlurs && events.length >= 2) {
+    const isSlurEligible = (k: number): boolean => {
+      const ev = events[k];
+      const meta = eventMeta[k];
+      if (!ev || !meta || ev.isRest) return false;
+      if (
+        ev.staccato ||
+        ev.staccatissimo ||
+        ev.marcato ||
+        ev.tremolo ||
+        ev.glissStartId !== undefined ||
+        ev.glissEndId !== undefined ||
+        ev.isCue ||
+        ev.tieFromPrev ||
+        ev.tieToNext ||
+        ev.ornament ||
+        (ev.graceNotes && ev.graceNotes.length > 0)
+      ) {
+        return false;
+      }
+      return meta.keyCount <= (isVocalMelody ? 1 : 2);
+    };
+
+    let nextSlurId = 1;
+    let i = 0;
+    while (i < events.length - 1) {
+      if (!isSlurEligible(i)) {
+        i++;
+        continue;
+      }
+      let endIdx = i;
+      while (endIdx + 1 < events.length && endIdx - i < 5) {
+        if (!isSlurEligible(endIdx + 1)) break;
+        const mCur = eventMeta[endIdx]!;
+        const mNext = eventMeta[endIdx + 1]!;
+        const pitchDiff = Math.abs(mNext.topMidi - mCur.topMidi);
+        // Must connect DIFFERENT pitches smoothly (1..9 semitones; same pitch = repeated articulation/tie, not slur!)
+        if (pitchDiff < 1 || pitchDiff > 9) break;
+        const gapSlots = events[endIdx + 1].startSlot - events[endIdx].startSlot;
+        const gapMs = gapSlots * thirtySecondMs;
+        // True legato overlap/connection (94%+ on piano; 86%+ on vocal syllables)
+        const minRatio = isVocalMelody ? 0.86 : 0.94;
+        if (mCur.rawDurMs < gapMs * minRatio) break;
+        endIdx++;
+      }
+
+      const noteCount = endIdx - i + 1;
+      const totalSpanSlots =
+        events[endIdx].startSlot + events[endIdx].slotCount - events[i].startSlot;
+      if (noteCount >= (isVocalMelody ? 2 : 3) && totalSpanSlots >= 8) {
+        const sid = nextSlurId++;
+        events[i].slurStartId = sid;
+        events[endIdx].slurEndId = sid;
+        i = endIdx + 1;
+      } else {
+        i++;
+      }
+    }
+  }
+
+  // Breath Mark (SMuFL comma U+E4CE): mark clean phrase-end breath pauses on Vocal Melody lead sheets
+  // (and conservative cantabile monophonic pauses) right before a short breath rest followed by a new phrase.
+  if (isVocalMelody && events.length >= 3) {
+    let phraseNotes = 0;
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (!ev.isRest) {
+        phraseNotes++;
+        const next = events[i + 1];
+        const afterNext = events[i + 2];
+        if (
+          phraseNotes >= 2 &&
+          !ev.tieToNext &&
+          next?.isRest &&
+          next.slotCount >= 4 &&
+          next.slotCount <= 12 &&
+          afterNext &&
+          !afterNext.isRest
+        ) {
+          ev.breathMark = true;
+          phraseNotes = 0;
+        }
+      } else {
+        phraseNotes = 0;
       }
     }
   }
@@ -2477,6 +3785,159 @@ export function getEffectiveTimeSignature(
 }
 
 /**
+ * Published-Score Multi-Voice Polyphonic Splitter (Behind Bars p. 49-53):
+ * Detects genuine contrapuntal texture inside a single hand/measure — e.g. a sustained top melody
+ * note ringing OVER shorter inner accompaniment notes (Treble), or a sustained deep bass anchor
+ * ringing UNDER moving upper tenor chords (Bass).
+ *
+ * Returns `{ voice1, voice2 }` ONLY when unmistakable sustained-vs-moving polyphony with ZERO
+ * voice crossings exists; returns `null` for normal block chords, arpeggios, runs, or ornaments!
+ */
+function splitStaffIntoPolyphonicVoices(
+  notes: AnnotatedMidiNote[],
+  measureStartBeat: number,
+  localQuarterMs: number,
+  staff: 'treble' | 'bass',
+  getBeat: (n: ParsedMidiNote) => number
+): { voice1: AnnotatedMidiNote[]; voice2: AnnotatedMidiNote[] } | null {
+  if (notes.length < 3 || localQuarterMs <= 0) return null;
+  for (const n of notes) {
+    if (
+      n.glissStartId !== undefined ||
+      n.glissEndId !== undefined ||
+      n.arpeggio !== undefined ||
+      n.ornament !== undefined ||
+      n.tremolo !== undefined ||
+      (n.graceNotes && n.graceNotes.length > 0)
+    ) {
+      return null;
+    }
+  }
+
+  const items = notes.map((n) => {
+    const startB = Math.max(0, getBeat(n) - measureStartBeat);
+    const durB =
+      n.durationBeats !== undefined
+        ? Math.max(0.08, n.durationBeats)
+        : Math.max(0.08, n.durationMs / localQuarterMs);
+    return { n, startB, durB, endB: startB + durB };
+  });
+
+  const minAnchorDur = staff === 'treble' ? 1.45 : 1.5;
+  const minPitchSep = staff === 'treble' ? 3 : 4;
+
+  const anchorSet = new Set<number>();
+  const underOrOverSet = new Set<number>();
+
+  for (let i = 0; i < items.length; i++) {
+    const a = items[i];
+    if (a.durB < minAnchorDur) continue;
+    let coveredCount = 0;
+    for (let j = 0; j < items.length; j++) {
+      if (i === j) continue;
+      const b = items[j];
+      const startsStrictlyAfter = b.startB >= a.startB + 0.35;
+      const insideAnchorHold = b.startB < a.endB - 0.18;
+      const clearlyShorter = a.durB >= b.durB * 1.55;
+      const pitchMatchesRole =
+        staff === 'treble' ? a.n.note >= b.n.note + minPitchSep : b.n.note >= a.n.note + minPitchSep;
+      if (startsStrictlyAfter && insideAnchorHold && clearlyShorter && pitchMatchesRole) {
+        coveredCount++;
+        underOrOverSet.add(j);
+      }
+    }
+    if (coveredCount >= 1) {
+      anchorSet.add(i);
+    }
+  }
+
+  if (anchorSet.size === 0 || underOrOverSet.size === 0) return null;
+
+  const voice1Indices = new Set<number>();
+  const voice2Indices = new Set<number>();
+
+  if (staff === 'treble') {
+    for (const idx of anchorSet) voice1Indices.add(idx);
+    for (const idx of underOrOverSet) {
+      if (!voice1Indices.has(idx)) voice2Indices.add(idx);
+    }
+  } else {
+    for (const idx of anchorSet) voice2Indices.add(idx);
+    for (const idx of underOrOverSet) {
+      if (!voice2Indices.has(idx)) voice1Indices.add(idx);
+    }
+  }
+
+  const v1Pitches = Array.from(voice1Indices).map((idx) => items[idx].n.note);
+  const v2Pitches = Array.from(voice2Indices).map((idx) => items[idx].n.note);
+  const v1Min = Math.min(...v1Pitches);
+  const v2Max = Math.max(...v2Pitches);
+  const splitPitch = (v1Min + v2Max) * 0.5;
+
+  for (let i = 0; i < items.length; i++) {
+    if (voice1Indices.has(i) || voice2Indices.has(i)) continue;
+    const it = items[i];
+    let pairedWithAnchor = false;
+    for (const aIdx of anchorSet) {
+      const a = items[aIdx];
+      if (Math.abs(it.startB - a.startB) <= 0.14) {
+        if (staff === 'treble') {
+          if (it.n.note <= a.n.note - minPitchSep && a.durB >= it.durB * 1.45) {
+            voice2Indices.add(i);
+            pairedWithAnchor = true;
+            break;
+          }
+          if (it.n.note >= a.n.note - 12 && Math.abs(it.durB - a.durB) <= 0.35 && it.n.note > v2Max + 1) {
+            voice1Indices.add(i);
+            pairedWithAnchor = true;
+            break;
+          }
+        } else {
+          if (it.n.note >= a.n.note + minPitchSep && a.durB >= it.durB * 1.45) {
+            voice1Indices.add(i);
+            pairedWithAnchor = true;
+            break;
+          }
+          if (it.n.note <= a.n.note + 12 && Math.abs(it.durB - a.durB) <= 0.35 && it.n.note < v1Min - 1) {
+            voice2Indices.add(i);
+            pairedWithAnchor = true;
+            break;
+          }
+        }
+      }
+    }
+    if (pairedWithAnchor) continue;
+    if (it.n.note >= splitPitch) {
+      voice1Indices.add(i);
+    } else {
+      voice2Indices.add(i);
+    }
+  }
+
+  if (voice1Indices.size === 0 || voice2Indices.size === 0) return null;
+
+  for (const i1 of voice1Indices) {
+    const a = items[i1];
+    for (const i2 of voice2Indices) {
+      const b = items[i2];
+      const overlaps = a.startB < b.endB - 0.08 && b.startB < a.endB - 0.08;
+      if (overlaps && a.n.note <= b.n.note) {
+        return null;
+      }
+    }
+  }
+
+  return {
+    voice1: Array.from(voice1Indices)
+      .sort((a, b) => a - b)
+      .map((idx) => items[idx].n),
+    voice2: Array.from(voice2Indices)
+      .sort((a, b) => a - b)
+      .map((idx) => items[idx].n),
+  };
+}
+
+/**
  * Quantizes a ParsedMidiFile into adaptive 32nd-note (เขบ็ตสามชั้น) precision Grand Staff measures
  * following classical music engraving rules (Behind Bars):
  * - 24-key true enharmonic spelling
@@ -2501,6 +3962,9 @@ export function quantizeMidiToMeasures(
     (n) => n.startBeat !== undefined && n.durationBeats !== undefined
   );
   const tempoChanges = useBeatTicks ? song.tempoChanges : undefined;
+  const sortedPedalEvents: ParsedPedalEvent[] = song.pedalEvents
+    ? [...song.pedalEvents].sort((a, b) => a.startTimeMs - b.startTimeMs)
+    : [];
 
   const getBeat = (n: ParsedMidiNote): number =>
     useBeatTicks && n.startBeat !== undefined ? n.startBeat : n.startTimeMs / quarterMs;
@@ -2534,10 +3998,45 @@ export function quantizeMidiToMeasures(
       lhTrack = sortedTracks[1].track;
     }
   }
+
+  // Detect single-track monophonic vocal/lead melody so male & female vocal lines stay unbroken on one staff
+  let isSingleTrackMelody = false;
+  let singleMelodyToTreble = true;
+  let singleMelodyTenor8vb = false;
+  if (trackPitchSum.size === 1 && song.notes.length >= 4) {
+    const sortedByStart = [...song.notes].sort((a, b) => a.startTimeMs - b.startTimeMs);
+    let overlapCount = 0;
+    let minP = 127;
+    let maxP = 0;
+    let sumP = 0;
+    for (let i = 0; i < sortedByStart.length; i++) {
+      const n = sortedByStart[i];
+      if (n.note < minP) minP = n.note;
+      if (n.note > maxP) maxP = n.note;
+      sumP += n.note;
+      if (
+        i > 0 &&
+        n.startTimeMs < sortedByStart[i - 1].startTimeMs + sortedByStart[i - 1].durationMs - 25
+      ) {
+        overlapCount++;
+      }
+    }
+    if (overlapCount / sortedByStart.length < 0.04 && maxP - minP <= 32) {
+      isSingleTrackMelody = true;
+      const avgP = sumP / sortedByStart.length;
+      singleMelodyToTreble = !(avgP < 50 && maxP <= 60);
+      // Male Tenor / Baritone vocal range (e.g. E3..G4): use authentic SMuFL G-clef 8vb (U+E052)
+      // displaying notes 1 octave higher so vocal line stays cleanly inside the 5 staff lines!
+      singleMelodyTenor8vb = singleMelodyToTreble && minP < 55 && maxP <= 74 && avgP <= 59.5;
+    }
+  }
+
   const isTrebleHand = (n: ParsedMidiNote): boolean =>
-    rhTrack !== null && lhTrack !== null
-      ? n.track === rhTrack || (n.track !== lhTrack && n.note >= 60)
-      : n.note >= 57;
+    isSingleTrackMelody
+      ? singleMelodyToTreble
+      : rhTrack !== null && lhTrack !== null
+        ? n.track === rhTrack || (n.track !== lhTrack && n.note >= 60)
+        : n.note >= 57;
 
   const notationNotes = preprocessOrnaments(
     song.notes,
@@ -2551,6 +4050,8 @@ export function quantizeMidiToMeasures(
 
   const measures: QuantizedMeasure[] = [];
   const lhStats: { min: number; max: number; avg: number; count: number }[] = [];
+  const barCalAvgs: number[] = [];
+  const barLocalQuarterMs: number[] = [];
   const rawWindowAnalyses: WindowChordAnalysis[][] = [];
   let trebleCarryNotes: number[] = [];
   let trebleCarrySlots = 0;
@@ -2588,6 +4089,7 @@ export function quantizeMidiToMeasures(
   let lastDynVel = -1;
   let lastDynMark = '';
   let lastDynMeasure = -99;
+  let lastSfzMeasure = -99;
   let prevBarCalAvg = -1;
   const beatEdgeTol = 0.085; // captures slightly early downbeats (~45ms) cleanly onto Beat 1 without stealing real 16th anticipations
 
@@ -2611,7 +4113,10 @@ export function quantizeMidiToMeasures(
     let trebleNotes: AnnotatedMidiNote[];
     let bassNotes: AnnotatedMidiNote[];
 
-    if (rhTrack !== null && lhTrack !== null) {
+    if (isSingleTrackMelody) {
+      trebleNotes = singleMelodyToTreble ? inMeasure : [];
+      bassNotes = singleMelodyToTreble ? [] : inMeasure;
+    } else if (rhTrack !== null && lhTrack !== null) {
       trebleNotes = inMeasure.filter(
         (n) => n.track === rhTrack || (n.track !== lhTrack && n.note >= 60)
       );
@@ -2626,7 +4131,7 @@ export function quantizeMidiToMeasures(
       //    above Treble on the bottom staff) routes cleanly to Treble to prevent center-gap crashes.
       const hasLowBass =
         bassNotes.some((n) => n.note < 55) || bassCarryNotes.some((p) => p < 55);
-      const crossoverLimit = hasLowBass ? 67 : 88;
+      const crossoverLimit = hasLowBass ? 64 : 88;
       const extremeHighBass = bassNotes.filter((n) => n.note >= crossoverLimit);
       if (extremeHighBass.length > 0) {
         trebleNotes = [...trebleNotes, ...extremeHighBass];
@@ -2657,19 +4162,29 @@ export function quantizeMidiToMeasures(
 
     // Detect 8va (Treble high register: min >= G5 & max >= E6, OR extreme >= A6 / continued 8va with min >= C5,
     // OR soaring high bars max >= G6 / continued >= E6 with high average >= E5-F#5 and min >= G4)
-    // & 8vb (Bass ultra-low <= C2 with max <= C3)
+    // & 8vb (Bass ultra-low <= C2 with max <= Bb2 so +12 shift NEVER pokes ledger lines up into Treble!).
+    // Behind Bars p. 319: Always include cross-bar tied carry notes in range checks AND never toggle 8va/8vb mid-tie!
     let trebleOctaveShift: 1 | 0 = 0;
     const prevHad8va = m > 0 && measures[m - 1].trebleOctaveShift === 1;
-    if (trebleNotes.length >= 3) {
+    const canStart8va = trebleCarrySlots === 0 || prevHad8va;
+    if (canStart8va && trebleNotes.length + trebleCarryNotes.length >= 3) {
       let minT = 127;
       let maxT = 0;
       let sumT = 0;
+      let cntT = 0;
       for (const tn of trebleNotes) {
         if (tn.note < minT) minT = tn.note;
         if (tn.note > maxT) maxT = tn.note;
         sumT += tn.note;
+        cntT++;
       }
-      const avgT = sumT / trebleNotes.length;
+      for (const cp of trebleCarryNotes) {
+        if (cp < minT) minT = cp;
+        if (cp > maxT) maxT = cp;
+        sumT += cp;
+        cntT++;
+      }
+      const avgT = sumT / Math.max(1, cntT);
       if (
         (minT >= 79 && maxT >= 88) ||
         (minT >= 72 && maxT >= (prevHad8va ? 88 : 93)) ||
@@ -2680,14 +4195,21 @@ export function quantizeMidiToMeasures(
     }
 
     let bassOctaveShift: -1 | 0 = 0;
-    if (bassNotes.length >= 2) {
+    const prevHad8vb = m > 0 && measures[m - 1].bassOctaveShift === -1;
+    const canStart8vb = bassCarrySlots === 0 || prevHad8vb;
+    if (canStart8vb && bassNotes.length + bassCarryNotes.length >= 2) {
       let minB = 127;
       let maxB = 0;
       for (const bn of bassNotes) {
         if (bn.note < minB) minB = bn.note;
         if (bn.note > maxB) maxB = bn.note;
       }
-      if (minB <= 36 && maxB <= 48) {
+      for (const cp of bassCarryNotes) {
+        if (cp < minB) minB = cp;
+        if (cp > maxB) maxB = cp;
+      }
+      // Strict <= 46 (Bb2 -> displayed Bb3, ZERO ledger lines above Bass!) prevents 8vb from launching notes into Treble!
+      if (minB <= 36 && maxB <= 46) {
         bassOctaveShift = -1;
       }
     }
@@ -2707,8 +4229,48 @@ export function quantizeMidiToMeasures(
     }
     const isFinalMeasure = m === numMeasures - 1;
 
-    const trebleRes = buildStaffEventsForMeasure(
-      trebleNotes,
+    const trebleDisplayShift =
+      trebleOctaveShift === 1 ? -12 : singleMelodyTenor8vb ? 12 : 0;
+
+    // Post-quantization 2-voice polyphony verifier:
+    // Rejects fake splits where raw MIDI finger-overlap quantized into plain identical-rhythm notes + dangling rests,
+    // OR where tuplets would tangle with Voice-2 rests (Behind Bars p. 305-307).
+    const isGenuineQuantizedPolyphony = (
+      anchorEvents: QuantizedNotationEvent[],
+      movingEvents: QuantizedNotationEvent[]
+    ): boolean => {
+      if (
+        anchorEvents.some((e) => e.tuplet || e.duration === '64') ||
+        movingEvents.some((e) => e.tuplet || e.duration === '64')
+      ) {
+        return false;
+      }
+      const movingNotes = movingEvents.filter((e) => !e.isRest);
+      const anchorNotes = anchorEvents.filter((e) => !e.isRest);
+      if (movingNotes.length === 0 || anchorNotes.length === 0) return false;
+      const movingRestSlots = movingEvents
+        .filter((e) => e.isRest)
+        .reduce((sum, e) => sum + e.slotCount, 0);
+      if (movingNotes.length < 2 && movingRestSlots >= slotsPerMeasure * 0.65) return false;
+      // Require at least one quantized anchor note to genuinely sustain across a strictly-later moving note attack
+      for (const a of anchorNotes) {
+        const aEnd = a.startSlot + a.slotCount;
+        for (const b of movingNotes) {
+          if (b.startSlot > a.startSlot && b.startSlot < aEnd) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    // Detect genuine 2-voice polyphony (sustained melody over moving inner notes / sustained bass under tenor)
+    const trebleSplit =
+      !isSingleTrackMelody && trebleCarrySlots === 0
+        ? splitStaffIntoPolyphonicVoices(trebleNotes, mStartBeat, localQuarterMs, 'treble', getBeat)
+        : null;
+    let trebleRes = buildStaffEventsForMeasure(
+      trebleSplit ? trebleSplit.voice1 : trebleNotes,
       trebleCarryNotes,
       trebleCarrySlots,
       mStartBeat,
@@ -2718,15 +4280,70 @@ export function quantizeMidiToMeasures(
       isCompound,
       avgVel,
       keySpec,
-      trebleOctaveShift === 1 ? -12 : 0,
+      trebleDisplayShift,
       tempoFermata,
-      isFinalMeasure
+      isFinalMeasure,
+      true,
+      isSingleTrackMelody,
+      sortedPedalEvents,
+      false
     );
+
+    let trebleVoice2: QuantizedNotationEvent[] | undefined;
+    if (trebleSplit) {
+      const t2Res = buildStaffEventsForMeasure(
+        trebleSplit.voice2,
+        [],
+        0,
+        mStartBeat,
+        localQuarterMs,
+        slotsPerMeasure,
+        preferFlats,
+        isCompound,
+        avgVel,
+        keySpec,
+        trebleDisplayShift,
+        false,
+        isFinalMeasure,
+        false,
+        false,
+        sortedPedalEvents,
+        false
+      );
+      if (isGenuineQuantizedPolyphony(trebleRes.events, t2Res.events)) {
+        trebleVoice2 = t2Res.events;
+      } else {
+        // Fake post-quantization split (no real rhythmic overlap or tuplet tangle) -> rebuild clean 1-voice!
+        trebleRes = buildStaffEventsForMeasure(
+          trebleNotes,
+          trebleCarryNotes,
+          trebleCarrySlots,
+          mStartBeat,
+          localQuarterMs,
+          slotsPerMeasure,
+          preferFlats,
+          isCompound,
+          avgVel,
+          keySpec,
+          trebleDisplayShift,
+          tempoFermata,
+          isFinalMeasure,
+          true,
+          isSingleTrackMelody,
+          sortedPedalEvents,
+          false
+        );
+      }
+    }
     trebleCarryNotes = trebleRes.nextCarryNotes;
     trebleCarrySlots = trebleRes.nextCarrySlots;
 
-    const bassRes = buildStaffEventsForMeasure(
-      bassNotes,
+    const bassSplit =
+      !isSingleTrackMelody && bassCarrySlots === 0
+        ? splitStaffIntoPolyphonicVoices(bassNotes, mStartBeat, localQuarterMs, 'bass', getBeat)
+        : null;
+    let bassRes = buildStaffEventsForMeasure(
+      bassSplit ? bassSplit.voice1 : bassNotes,
       bassCarryNotes,
       bassCarrySlots,
       mStartBeat,
@@ -2738,8 +4355,58 @@ export function quantizeMidiToMeasures(
       keySpec,
       bassOctaveShift === -1 ? 12 : 0,
       tempoFermata,
-      isFinalMeasure
+      isFinalMeasure,
+      false,
+      false,
+      sortedPedalEvents,
+      true
     );
+
+    let bassVoice2: QuantizedNotationEvent[] | undefined;
+    if (bassSplit) {
+      const b2Res = buildStaffEventsForMeasure(
+        bassSplit.voice2,
+        [],
+        0,
+        mStartBeat,
+        localQuarterMs,
+        slotsPerMeasure,
+        preferFlats,
+        isCompound,
+        avgVel,
+        keySpec,
+        bassOctaveShift === -1 ? 12 : 0,
+        false,
+        isFinalMeasure,
+        false,
+        false,
+        sortedPedalEvents,
+        true
+      );
+      if (isGenuineQuantizedPolyphony(b2Res.events, bassRes.events)) {
+        bassVoice2 = b2Res.events;
+      } else {
+        bassRes = buildStaffEventsForMeasure(
+          bassNotes,
+          bassCarryNotes,
+          bassCarrySlots,
+          mStartBeat,
+          localQuarterMs,
+          slotsPerMeasure,
+          preferFlats,
+          isCompound,
+          avgVel,
+          keySpec,
+          bassOctaveShift === -1 ? 12 : 0,
+          tempoFermata,
+          isFinalMeasure,
+          false,
+          false,
+          sortedPedalEvents,
+          true
+        );
+      }
+    }
     bassCarryNotes = bassRes.nextCarryNotes;
     bassCarrySlots = bassRes.nextCarrySlots;
 
@@ -2769,28 +4436,50 @@ export function quantizeMidiToMeasures(
     });
     rawWindowAnalyses.push(measureWindows);
 
-    // Full Concert-Grand Dynamic Markings (ppp..fff + sfz + subito sudden contrasts):
-    // Captures delicate whispers, sudden subito drops/explosions, and climax peaks cleanly.
+    // Full Concert-Grand Dynamic Markings (ppp..fff + fp + sfz + subito sudden contrasts):
+    // Captures delicate whispers, fortepiano attacks, sudden subito drops/explosions, and climax peaks cleanly.
     let dynamic: string | undefined;
+    let barCalAvg = -1;
     if (inMeasure.length > 0) {
       let calSum = 0;
       let calPeak = 0;
+      let beat1CalPeak = 0;
+      let tailCalSum = 0;
+      let tailCalCount = 0;
       for (const n of inMeasure) {
         const cv = calibrateSongVelocity(n.velocity, songVelStats);
         calSum += cv;
         if (cv > calPeak) calPeak = cv;
+        const relB = getBeat(n) - mStartBeat;
+        if (relB <= 0.6) {
+          if (cv > beat1CalPeak) beat1CalPeak = cv;
+        } else if (relB >= 0.75) {
+          tailCalSum += cv;
+          tailCalCount++;
+        }
       }
       const calAvg = calSum / inMeasure.length;
+      barCalAvg = calAvg;
       // Blend bar mean with upper intensity so roaring climax chords register true f/ff/fff
       const effectiveDynVel = calAvg * 0.72 + calPeak * 0.28;
       const dyn = velocityToDynamic(effectiveDynVel);
+      const tailAvg = tailCalCount >= 2 ? tailCalSum / tailCalCount : 999;
+      // Fortepiano (fp): strong Beat-1 attack (>= f) immediately dropping abruptly into quiet piano (<= p/soft mp)
+      const isFortepiano =
+        beat1CalPeak >= 96 &&
+        tailCalCount >= 2 &&
+        tailAvg <= 58 &&
+        beat1CalPeak - tailAvg >= 34 &&
+        lastDynMark !== 'fp' &&
+        m - lastDynMeasure >= 2;
       const isSfz =
         prevBarCalAvg >= 0 &&
-        calPeak >= 115 &&
-        calPeak >= calAvg + 22 &&
-        calPeak >= prevBarCalAvg + 26 &&
+        calPeak >= 120 &&
+        calPeak >= calAvg + 30 &&
+        calPeak >= prevBarCalAvg + 32 &&
         lastDynMark !== 'sfz' &&
-        m - lastDynMeasure >= 1;
+        m - lastDynMeasure >= 1 &&
+        m - lastSfzMeasure >= 6;
       const isSubito =
         lastDynVel >= 0 &&
         Math.abs(effectiveDynVel - lastDynVel) >= 26 &&
@@ -2803,15 +4492,21 @@ export function quantizeMidiToMeasures(
         m - lastDynMeasure >= 3;
 
       if (lastDynVel < 0) {
-        dynamic = dyn;
-        lastDynVel = effectiveDynVel;
-        lastDynMark = dyn;
+        dynamic = isFortepiano ? 'fp' : dyn;
+        lastDynVel = isFortepiano ? tailAvg : effectiveDynVel;
+        lastDynMark = dynamic;
+        lastDynMeasure = m;
+      } else if (isFortepiano) {
+        dynamic = 'fp';
+        lastDynVel = tailAvg;
+        lastDynMark = 'fp';
         lastDynMeasure = m;
       } else if (isSfz) {
         dynamic = 'sfz';
         lastDynVel = calPeak;
         lastDynMark = 'sfz';
         lastDynMeasure = m;
+        lastSfzMeasure = m;
       } else if (isSubito || isPhraseShift) {
         dynamic = dyn;
         lastDynVel = effectiveDynVel;
@@ -2820,13 +4515,18 @@ export function quantizeMidiToMeasures(
       }
       prevBarCalAvg = calAvg;
     }
+    barCalAvgs.push(barCalAvg);
+    barLocalQuarterMs.push(localQuarterMs);
 
     measures.push({
       measureIndex: m,
       startTimeMs: mStart,
       endTimeMs: mEnd,
       treble: trebleRes.events,
+      trebleVoice2,
       bass: bassRes.events,
+      bassVoice2,
+      trebleClef: singleMelodyTenor8vb ? 'treble_8vb' : 'treble',
       bassClef: 'bass',
       trebleOctaveShift,
       bassOctaveShift,
@@ -2925,6 +4625,130 @@ export function quantizeMidiToMeasures(
     if (measureChords.length > 0) {
       measures[m].chords = measureChords;
       measures[m].chordLabel = measureChords[0].label;
+    }
+  }
+
+  // Pass 3: Structural & Phrasing Polish — Cross-bar Vocal Breath Marks (`,`), Dramatic Caesuras (`//`),
+  // and Section Double Barlines (`‖`, SMuFL barlineDouble U+E031) on clear musical transitions.
+  let lastCaesuraBar = -99;
+  let lastDoubleBar = -99;
+  let activeBarsSeen = 0;
+
+  for (let m = 0; m < measures.length - 1; m++) {
+    const cur = measures[m];
+    const next = measures[m + 1];
+    const curTrebleNotes = cur.treble.filter((e) => !e.isRest);
+    const curBassNotes = cur.bass.filter((e) => !e.isRest);
+    const curHasSound = curTrebleNotes.length > 0 || curBassNotes.length > 0;
+    const nextHasSound =
+      next.treble.some((e) => !e.isRest) || next.bass.some((e) => !e.isRest);
+    if (curHasSound) activeBarsSeen++;
+
+    // 3A) Cross-bar Vocal Breath Mark (`,`):
+    //   Case 1: vocal phrase ends near bar end, followed by brief breath rest at start of next bar
+    //   Case 2: vocal phrase ends before trailing breath rest (4..12 slots) at end of this bar, followed by new phrase in next bar
+    if (isSingleTrackMelody && curTrebleNotes.length >= 2) {
+      const lastEv = cur.treble[cur.treble.length - 1];
+      const nextFirst = next.treble[0];
+      if (
+        lastEv &&
+        !lastEv.isRest &&
+        !lastEv.tieToNext &&
+        !lastEv.breathMark &&
+        nextFirst?.isRest &&
+        !nextFirst.isWholeBarRest &&
+        nextFirst.slotCount >= 4 &&
+        nextFirst.slotCount <= 12 &&
+        next.treble.some((e) => !e.isRest)
+      ) {
+        lastEv.breathMark = true;
+      } else if (
+        lastEv?.isRest &&
+        !lastEv.isWholeBarRest &&
+        nextFirst &&
+        !nextFirst.isRest
+      ) {
+        // Sum trailing rest slots at end of `cur` and locate the final vocal note before the breath
+        let trailingRestSlots = 0;
+        let lastNoteIdx = -1;
+        for (let k = cur.treble.length - 1; k >= 0; k--) {
+          if (cur.treble[k].isRest) {
+            trailingRestSlots += cur.treble[k].slotCount;
+          } else {
+            lastNoteIdx = k;
+            break;
+          }
+        }
+        if (
+          lastNoteIdx >= 0 &&
+          trailingRestSlots >= 4 &&
+          trailingRestSlots <= 12 &&
+          !cur.treble[lastNoteIdx].tieToNext &&
+          !cur.treble[lastNoteIdx].breathMark
+        ) {
+          cur.treble[lastNoteIdx].breathMark = true;
+        }
+      }
+    }
+
+    // 3B) Dramatic Caesura (`//`): full-ensemble silence break (>= 1 full beat empty at bar end or whole-bar silence)
+    // after >= 4 active bars, immediately before a forceful entrance (next bar >= f or dramatic dynamic surge)
+    if (activeBarsSeen >= 4 && nextHasSound && m - lastCaesuraBar >= 16) {
+      const lastSoundEnd = Math.max(
+        curTrebleNotes.length > 0
+          ? curTrebleNotes[curTrebleNotes.length - 1].startSlot +
+              curTrebleNotes[curTrebleNotes.length - 1].slotCount
+          : 0,
+        curBassNotes.length > 0
+          ? curBassNotes[curBassNotes.length - 1].startSlot +
+              curBassNotes[curBassNotes.length - 1].slotCount
+          : 0
+      );
+      const trailingSilenceSlots = slotsPerMeasure - lastSoundEnd;
+      const nextAvgVel = barCalAvgs[m + 1] ?? -1;
+      const prevActiveVel = barCalAvgs[m] >= 0 ? barCalAvgs[m] : barCalAvgs[m - 1] ?? -1;
+      const hasSuddenClimax =
+        nextAvgVel >= 92 ||
+        (prevActiveVel > 0 && nextAvgVel >= prevActiveVel + 22 && nextAvgVel >= 82);
+      const hasFermataCadence =
+        curTrebleNotes.some((e) => e.fermata) || curBassNotes.some((e) => e.fermata);
+
+      if (
+        (!curHasSound && barCalAvgs[m - 1] > 0 && hasSuddenClimax) ||
+        (curHasSound && trailingSilenceSlots >= 8 && (hasSuddenClimax || hasFermataCadence))
+      ) {
+        cur.caesuraAtEnd = true;
+        lastCaesuraBar = m;
+      }
+    }
+
+    // 3C) Section Double Barline (`‖`): rare, meaningful structural transition (2-5 per song; >= 16 bars apart)
+    if (m >= 7 && m <= measures.length - 5 && m - lastDoubleBar >= 16 && nextHasSound) {
+      const curQ = barLocalQuarterMs[m] || quarterMs;
+      const nextQ = barLocalQuarterMs[m + 1] || quarterMs;
+      const tempoShiftRatio = Math.abs(nextQ - curQ) / Math.max(1, curQ);
+      const curVel = barCalAvgs[m] ?? -1;
+      const nextVel = barCalAvgs[m + 1] ?? -1;
+      const isCadentialRest = !curHasSound && (barCalAvgs[m - 1] ?? -1) > 0;
+      const endsWithLongCadence =
+        curTrebleNotes.length > 0 &&
+        curTrebleNotes[curTrebleNotes.length - 1].slotCount >= 16;
+      const isMajorSectionContrast =
+        endsWithLongCadence &&
+        curVel > 0 &&
+        nextVel > 0 &&
+        Math.abs(nextVel - curVel) >= 32 &&
+        Boolean(next.dynamic);
+
+      if (
+        cur.caesuraAtEnd ||
+        tempoShiftRatio >= 0.18 ||
+        (isCadentialRest && nextVel >= 76) ||
+        isMajorSectionContrast
+      ) {
+        cur.sectionBarline = 'double';
+        lastDoubleBar = m;
+      }
     }
   }
 

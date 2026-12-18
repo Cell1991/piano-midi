@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS songs (
     youtube_video_id  TEXT,
     youtube_url       TEXT,
     youtube_offset_ms INTEGER NOT NULL DEFAULT 0,
-    ai_mode           TEXT CHECK (ai_mode IS NULL OR ai_mode IN ('piano_vocal', 'piano_band', 'solo_piano')),
+    ai_mode           TEXT CHECK (ai_mode IS NULL OR ai_mode IN ('piano_vocal', 'piano_band', 'solo_piano', 'vocal_melody')),
     ai_engine_version TEXT,
 
     bpm               REAL NOT NULL DEFAULT 120.0,
@@ -206,6 +206,129 @@ class SongLibraryDB:
                     conn.execute(
                         "ALTER TABLE songs ADD COLUMN youtube_offset_ms INTEGER NOT NULL DEFAULT 0"
                     )
+                # Safe lossless migration for existing databases whose CHECK constraint predates 'vocal_melody'
+                ddl_row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='songs'"
+                ).fetchone()
+                table_sql = str(ddl_row["sql"]) if ddl_row and ddl_row["sql"] else ""
+                if "'vocal_melody'" not in table_sql:
+                    conn.commit()
+                    conn.execute("PRAGMA foreign_keys = OFF;")
+                    conn.execute("PRAGMA legacy_alter_table = ON;")
+                    conn.execute("BEGIN;")
+                    try:
+                        conn.execute("DROP TRIGGER IF EXISTS songs_ai;")
+                        conn.execute("DROP TRIGGER IF EXISTS songs_ad;")
+                        conn.execute("DROP TRIGGER IF EXISTS songs_au;")
+                        conn.execute("DROP INDEX IF EXISTS idx_songs_yt_cache;")
+                        conn.execute("DROP INDEX IF EXISTS idx_songs_recent;")
+                        conn.execute("DROP INDEX IF EXISTS idx_songs_favorite;")
+                        conn.execute("DROP INDEX IF EXISTS idx_songs_sha256;")
+                        conn.execute("ALTER TABLE songs RENAME TO songs_legacy_migration;")
+                        conn.execute(
+                            """
+                            CREATE TABLE songs (
+                                id                TEXT PRIMARY KEY,
+                                title             TEXT NOT NULL,
+                                artist            TEXT,
+                                source_type       TEXT NOT NULL CHECK (source_type IN ('youtube', 'upload', 'harmony_export')),
+                                youtube_video_id  TEXT,
+                                youtube_url       TEXT,
+                                youtube_offset_ms INTEGER NOT NULL DEFAULT 0,
+                                ai_mode           TEXT CHECK (ai_mode IS NULL OR ai_mode IN ('piano_vocal', 'piano_band', 'solo_piano', 'vocal_melody')),
+                                ai_engine_version TEXT,
+                                bpm               REAL NOT NULL DEFAULT 120.0,
+                                bpm_override      REAL,
+                                time_sig_num      INTEGER NOT NULL DEFAULT 4,
+                                time_sig_den      INTEGER NOT NULL DEFAULT 4,
+                                detected_key      TEXT,
+                                key_override      TEXT,
+                                duration_ms       INTEGER NOT NULL DEFAULT 0,
+                                note_count        INTEGER NOT NULL DEFAULT 0,
+                                midi_sha256       TEXT NOT NULL,
+                                is_favorite       INTEGER NOT NULL DEFAULT 0,
+                                memo              TEXT,
+                                play_count        INTEGER NOT NULL DEFAULT 0,
+                                last_played_at    TEXT,
+                                created_at        TEXT NOT NULL,
+                                updated_at        TEXT NOT NULL,
+                                deleted_at        TEXT
+                            );
+                            """
+                        )
+                        conn.execute(
+                            """
+                            INSERT INTO songs (
+                                id, title, artist, source_type,
+                                youtube_video_id, youtube_url, youtube_offset_ms,
+                                ai_mode, ai_engine_version,
+                                bpm, bpm_override, time_sig_num, time_sig_den,
+                                detected_key, key_override, duration_ms, note_count,
+                                midi_sha256, is_favorite, memo, play_count,
+                                last_played_at, created_at, updated_at, deleted_at
+                            )
+                            SELECT
+                                id, title, artist, source_type,
+                                youtube_video_id, youtube_url, youtube_offset_ms,
+                                ai_mode, ai_engine_version,
+                                bpm, bpm_override, time_sig_num, time_sig_den,
+                                detected_key, key_override, duration_ms, note_count,
+                                midi_sha256, is_favorite, memo, play_count,
+                                last_played_at, created_at, updated_at, deleted_at
+                            FROM songs_legacy_migration;
+                            """
+                        )
+                        conn.execute("DROP TABLE songs_legacy_migration;")
+                        conn.execute(
+                            """
+                            CREATE UNIQUE INDEX IF NOT EXISTS idx_songs_yt_cache
+                                ON songs(youtube_video_id, ai_mode)
+                                WHERE youtube_video_id IS NOT NULL AND deleted_at IS NULL;
+                            """
+                        )
+                        conn.execute(
+                            "CREATE INDEX IF NOT EXISTS idx_songs_recent ON songs(deleted_at, last_played_at DESC, created_at DESC);"
+                        )
+                        conn.execute(
+                            "CREATE INDEX IF NOT EXISTS idx_songs_favorite ON songs(deleted_at, is_favorite DESC, updated_at DESC);"
+                        )
+                        conn.execute(
+                            "CREATE INDEX IF NOT EXISTS idx_songs_sha256 ON songs(midi_sha256);"
+                        )
+                        conn.execute(
+                            """
+                            CREATE TRIGGER IF NOT EXISTS songs_ai AFTER INSERT ON songs BEGIN
+                                INSERT INTO songs_fts(rowid, title, artist, memo)
+                                VALUES (new.rowid, new.title, COALESCE(new.artist, ''), COALESCE(new.memo, ''));
+                            END;
+                            """
+                        )
+                        conn.execute(
+                            """
+                            CREATE TRIGGER IF NOT EXISTS songs_ad AFTER DELETE ON songs BEGIN
+                                INSERT INTO songs_fts(songs_fts, rowid, title, artist, memo)
+                                VALUES ('delete', old.rowid, old.title, COALESCE(old.artist, ''), COALESCE(old.memo, ''));
+                            END;
+                            """
+                        )
+                        conn.execute(
+                            """
+                            CREATE TRIGGER IF NOT EXISTS songs_au AFTER UPDATE ON songs BEGIN
+                                INSERT INTO songs_fts(songs_fts, rowid, title, artist, memo)
+                                VALUES ('delete', old.rowid, old.title, COALESCE(old.artist, ''), COALESCE(old.memo, ''));
+                                INSERT INTO songs_fts(rowid, title, artist, memo)
+                                VALUES (new.rowid, new.title, COALESCE(new.artist, ''), COALESCE(new.memo, ''));
+                            END;
+                            """
+                        )
+                        conn.execute("INSERT INTO songs_fts(songs_fts) VALUES('rebuild');")
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
+                        raise
+                    finally:
+                        conn.execute("PRAGMA legacy_alter_table = OFF;")
+                        conn.execute("PRAGMA foreign_keys = ON;")
                 conn.commit()
             finally:
                 conn.close()
